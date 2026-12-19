@@ -83,6 +83,9 @@ public class MainActivity extends Activity {
 
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        Diag.init(this);
+        Diag.log("app: MainActivity criada, gravando=" + RecordService.recording
+                + ", processando=" + RecordService.processing);
         if (getIntent() != null && getIntent().getBooleanExtra("autostart", false)) {
             autoStartPending = true;
         }
@@ -98,6 +101,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        Diag.log("app: tela em primeiro plano, gravando=" + RecordService.recording);
         handler.post(tick);
         refreshUpdateButton();
         // So relanca o instalador se acabou de voltar da tela de
@@ -115,8 +119,15 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onPause() {
+        Diag.log("app: tela em segundo plano, gravando=" + RecordService.recording
+                + " (a gravacao continua no servico ate a pessoa parar)");
         handler.removeCallbacks(tick);
         super.onPause();
+    }
+
+    @Override protected void onDestroy() {
+        Diag.log("app: MainActivity destruida, gravando=" + RecordService.recording);
+        super.onDestroy();
     }
 
     private void applyTheme() {
@@ -287,7 +298,7 @@ public class MainActivity extends Activity {
         root.addView(sectionLabel("Orientação"));
         orientRow = chipRow();
         root.addView(orientRow);
-        TextView orientHint = text("Travar mantém a orientação do início. Acompanhar fecha a parte atual e abre outra ao girar.",
+        TextView orientHint = text("Travar mantém a orientação do início. Acompanhar segue a rotação sem interromper a gravação, que continua em segundo plano até você parar.",
                 13, muted, false);
         orientHint.setPadding(dp(4), dp(8), dp(4), dp(18));
         root.addView(orientHint);
@@ -317,10 +328,22 @@ public class MainActivity extends Activity {
         lastView.setPadding(dp(8), dp(22), dp(8), 0);
         root.addView(lastView);
 
-        TextView credit = text("Frogg v0.5 · By @thianmatos", 12, muted, false);
+        TextView credit = text("Frogg v0.6 · By @thianmatos", 12, muted, false);
         credit.setGravity(Gravity.CENTER);
         credit.setPadding(0, dp(10), 0, 0);
         root.addView(credit);
+
+        // Penultimo botao: diagnostico .txt pronto pra compartilhar.
+        TextView diagButton = text("Compartilhar diagnóstico", 16, fg, true);
+        diagButton.setGravity(Gravity.CENTER);
+        diagButton.setBackground(rounded(cardBg, 28));
+        diagButton.setPadding(dp(24), dp(15), dp(24), dp(15));
+        LinearLayout.LayoutParams dp2 = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        dp2.setMargins(dp(16), dp(18), dp(16), 0);
+        diagButton.setOnClickListener(v -> shareDiagnostic());
+        root.addView(diagButton, dp2);
 
         updateButton = text("Buscar atualizações", 16, fg, true);
         updateButton.setGravity(Gravity.CENTER);
@@ -329,7 +352,7 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams up = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
-        up.setMargins(dp(16), dp(18), dp(16), 0);
+        up.setMargins(dp(16), dp(12), dp(16), 0);
         updateButton.setOnClickListener(v -> onUpdateButtonPressed());
         root.addView(updateButton, up);
         refreshUpdateButton();
@@ -534,7 +557,14 @@ public class MainActivity extends Activity {
 
     /** Mensagem depois da abertura: proposta e custo em armazenamento. */
     private void showWelcome() {
+        // So na primeira vez que a pessoa abre o app.
+        if (Prefs.welcomeSeen(this)) {
+            Diag.log("boas-vindas: ja vista antes, nao mostrar de novo");
+            return;
+        }
         if (isFinishing() || RecordService.recording || RecordService.processing) return;
+        Prefs.setWelcomeSeen(this);
+        Diag.log("boas-vindas: primeira abertura, mostrando");
         final Dialog dialog = new Dialog(this);
         LinearLayout card = dialogCard(dialog);
         addDialogFrog(card);
@@ -561,6 +591,36 @@ public class MainActivity extends Activity {
         ok.setOnClickListener(v -> dialog.dismiss());
         card.addView(ok, op);
         dialog.show();
+    }
+
+    /** Gera o .txt de diagnostico e abre a folha de compartilhamento. */
+    private void shareDiagnostic() {
+        new Thread(() -> {
+            try {
+                File f = Diag.buildReport(this);
+                Uri uri = new Uri.Builder().scheme("content")
+                        .authority(getPackageName() + ".updatefiles")
+                        .appendPath(f.getName()).build();
+                Intent send = new Intent(Intent.ACTION_SEND);
+                send.setType("text/plain");
+                send.putExtra(Intent.EXTRA_STREAM, uri);
+                send.putExtra(Intent.EXTRA_SUBJECT, "Diagnóstico do Frogg");
+                send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                handler.post(() -> {
+                    try {
+                        startActivity(Intent.createChooser(send, "Compartilhar diagnóstico"));
+                    } catch (Exception e) {
+                        Diag.log("diagnostico: falha ao abrir compartilhamento", e);
+                        Toast.makeText(this, "Não consegui abrir o compartilhamento.",
+                                Toast.LENGTH_LONG).show();
+                    }
+                });
+            } catch (Exception e) {
+                Diag.log("diagnostico: falha ao gerar relatorio", e);
+                handler.post(() -> Toast.makeText(this,
+                        "Não consegui gerar o diagnóstico.", Toast.LENGTH_LONG).show());
+            }
+        }).start();
     }
 
     // ---------- Atualizacao dentro do app (licoes do NV-CAT) ----------
@@ -949,6 +1009,8 @@ public class MainActivity extends Activity {
     }
 
     private void onRecordPressed() {
+        Diag.log("tela: botao Gravar/Parar tocado, gravando=" + RecordService.recording
+                + ", processando=" + RecordService.processing);
         if (RecordService.processing) {
             statusView.setText("Aguarde terminar de processar a gravação anterior.");
             return;
@@ -996,9 +1058,11 @@ public class MainActivity extends Activity {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode != REQ_CAPTURE) return;
         if (resultCode != RESULT_OK || data == null) {
+            Diag.log("tela: captura cancelada na permissao do Android");
             statusView.setText("Gravação cancelada na permissão do Android.");
             return;
         }
+        Diag.log("tela: permissao de captura concedida, iniciando servico");
         DisplayMetrics dm = new DisplayMetrics();
         getWindowManager().getDefaultDisplay().getRealMetrics(dm);
         boolean landscape = dm.widthPixels > dm.heightPixels;

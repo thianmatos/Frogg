@@ -23,6 +23,8 @@ O custo dele é armazenamento. Pra manter essa qualidade, ele usa espaço tempor
 - Botão no painel rápido do Android pra ligar e desligar a gravação
 - Tema claro, escuro ou seguindo o sistema, com o sapo trocando junto
 - Atualização dentro do app: ele busca no GitHub uma vez por dia e o botão Buscar atualizações baixa e instala sem sair do Frogg
+- Botão Compartilhar diagnóstico gera um arquivo txt com tudo o que ocorreu no app, pronto pra enviar e investigar problema
+- A gravação continua em segundo plano até a pessoa parar, inclusive ao girar o celular
 
 ## Limites honestos
 
@@ -38,6 +40,8 @@ Sempre baixe o Frogg pela página oficial: https://github.com/thianmatos/Frogg/r
 Baixando uma versão de fora, você pode estar instalando uma cópia alterada. Se alguém te mandou o APK por fora, apague e baixe do oficial.
 
 ## Versões
+
+- v0.6: botão Compartilhar diagnóstico (txt com tudo o que ocorre no app), mensagem de boas-vindas só na primeira abertura, acompanhar rotação não desliga mais o app e a gravação continua em segundo plano até a pessoa parar.
 
 - v0.5: gravação na proporção real do aparelho (sem faixa 16:9), áudio em 3 opções (som do sistema, microfone ou nenhum), barra de progresso do processamento ao salvar e By @thianmatos na base da abertura.
 - v0.4: versão de teste das correções de proporção e áudio, não lançada.

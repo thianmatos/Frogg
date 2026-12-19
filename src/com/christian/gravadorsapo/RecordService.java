@@ -29,6 +29,7 @@ import android.os.Environment;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.os.SystemClock;
 import android.provider.MediaStore;
 import android.util.Log;
@@ -107,7 +108,12 @@ public class RecordService extends Service {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private OrientationEventListener orientationListener;
     private int lastOrientationBucket = -1;
+    private int pendingOrientationBucket = -1;
     private boolean stopping = false;
+    private PowerManager.WakeLock wakeLock;
+    private long lastStatsMs = 0;
+    private long lastStatsBytes = 0;
+    private int statsCounter = 0;
 
     private final Runnable ceilingWatch = new Runnable() {
         @Override public void run() {
@@ -117,7 +123,20 @@ public class RecordService extends Service {
                 total += seg.video.length();
                 if (seg.audio != null) total += seg.audio.length();
             }
+            // Diagnostico a cada ~5 s: ritmo de escrita e bateria.
+            if (++statsCounter % 5 == 0) {
+                long now = SystemClock.elapsedRealtime();
+                double mbps = lastStatsMs > 0
+                        ? (total - lastStatsBytes) / 1048576.0
+                          / Math.max(0.001, (now - lastStatsMs) / 1000.0) : 0;
+                Diag.log("gravacao: t=" + ((now - startElapsed) / 1000) + "s, arquivo="
+                        + String.format(Locale.US, "%.1f", total / 1048576.0) + " MB, escrita="
+                        + String.format(Locale.US, "%.2f", mbps) + " MB/s, dims=" + currentDims
+                        + ", " + Diag.batteryInfo(RecordService.this));
+                lastStatsMs = now; lastStatsBytes = total;
+            }
             if (total >= ceilingBytes) {
+                Diag.log("gravacao: teto atingido (" + total + " bytes), encerrando e salvando");
                 status = "Teto de " + Prefs.tetoGb(RecordService.this) + " GB atingido, gravação encerrada.";
                 stopRecording();
                 return;
@@ -129,9 +148,18 @@ public class RecordService extends Service {
     @Override public IBinder onBind(Intent intent) { return null; }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
-        if (intent == null) { stopSelf(); return START_NOT_STICKY; }
+        Diag.init(this);
+        Diag.log("servico: onStartCommand acao=" + (intent == null ? "null" : intent.getAction())
+                + ", gravando=" + recording + ", processando=" + processing);
+        if (intent == null) {
+            // Reinicio pelo sistema sem intencao: nao derruba nada aqui;
+            // sem projecao nao ha o que gravar.
+            if (!recording && !processing) stopSelf();
+            return START_NOT_STICKY;
+        }
         if (ACTION_STOP.equals(intent.getAction())) {
-            if (recording) stopRecording(); else stopSelf();
+            Diag.log("servico: parada pedida pela pessoa (tela, notificacao ou painel)");
+            if (recording) stopRecording(); else if (!processing) stopSelf();
             return START_NOT_STICKY;
         }
         if (recording) return START_STICKY;
@@ -151,13 +179,20 @@ public class RecordService extends Service {
         deviceH = intent.getIntExtra("height", 1920);
         ceilingBytes = (long) Prefs.tetoGb(this) * 1_000_000_000L;
 
+        Diag.log("gravacao: pedido de inicio, tela nativa=" + deviceW + "x" + deviceH
+                + ", horizontal=" + landscape + ", acompanharRotacao=" + followRotation
+                + ", audio=" + audioMode + " (0 sistema, 1 microfone, 2 nenhum)"
+                + ", teto=" + Prefs.tetoGb(this) + " GB, " + Diag.batteryInfo(this));
         startForegroundWithNotification();
+        acquireWakeLock();
         try {
             MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
             projection = mpm.getMediaProjection(resultCode, data);
             if (projection == null) throw new IllegalStateException("projeção nula");
             projection.registerCallback(new MediaProjection.Callback() {
                 @Override public void onStop() {
+                    Diag.log("projecao: Android chamou onStop, gravando=" + recording
+                            + ", parando=" + stopping);
                     if (recording && !stopping) {
                         status = "O Android encerrou a captura de tela.";
                         stopRecording();
@@ -176,14 +211,19 @@ public class RecordService extends Service {
             status = "Gravando " + currentDims + " na proporção do celular, 30 fps"
                     + (landscape ? " (horizontal)" : " (vertical)") + "."
                     + (systemAudioError.isEmpty() ? "" : " " + systemAudioError);
+            lastStatsMs = startElapsed; lastStatsBytes = 0; statsCounter = 0;
+            Diag.log("gravacao: iniciada " + currentDims + ", segmento " + segmentIndex
+                    + ", servico em primeiro plano, continua em segundo plano ate parar");
             handler.postDelayed(ceilingWatch, 1000);
             if (followRotation) startOrientationWatch();
             updateNotification();
         } catch (Exception e) {
+            Diag.log("gravacao: falha ao iniciar", e);
             Log.e(TAG, "falha ao iniciar", e);
             status = "Não consegui iniciar a gravação: " + e.getMessage();
             cleanupCapture();
             recording = false;
+            releaseWakeLock();
             stopForeground(true);
             stopSelf();
         }
@@ -247,6 +287,9 @@ public class RecordService extends Service {
                     long videoStartMs = SystemClock.elapsedRealtime();
                     recorder.start();
                     currentDims = d[0] + "x" + d[1];
+                    Diag.log("encoder: segmento " + segmentIndex + " gravando " + currentDims
+                            + " (tela nativa " + deviceW + "x" + deviceH + "), bitrate="
+                            + (br / 1000000) + " Mbps, escala=" + scale + ", 30 fps");
                     if (scale < 1.0 || br != Prefs.BITRATE) {
                         status = "Gravando " + currentDims + " (reduzido pelo limite do aparelho), 30 fps.";
                     }
@@ -256,6 +299,8 @@ public class RecordService extends Service {
                     return;
                 } catch (Exception e) {
                     last = e;
+                    Diag.log("encoder: tentativa recusada " + d[0] + "x" + d[1]
+                            + " a " + (br / 1000000) + " Mbps", e);
                     stopSystemAudio(seg);
                     releaseRecorderAndDisplay();
                 }
@@ -373,8 +418,11 @@ public class RecordService extends Service {
                     }
                 }
                 seg.audioSilent = systemAudioMaxAmp == 0;
+                Diag.log("audio sistema: terminou, amplitude maxima=" + systemAudioMaxAmp
+                        + ", mudo=" + seg.audioSilent + ", deslocamento=" + seg.audioOffsetUs + " us");
                 try { if (muxStarted) muxer.stop(); } catch (Exception ignored) {}
             } catch (Exception e) {
+                Diag.log("audio sistema: falhou", e);
                 Log.e(TAG, "som do sistema falhou", e);
                 systemAudioError = "Não consegui capturar o som do sistema; o vídeo foi gravado sem esse áudio.";
                 seg.audioSilent = true;
@@ -404,34 +452,50 @@ public class RecordService extends Service {
 
     private void startOrientationWatch() {
         lastOrientationBucket = landscape ? 1 : 0;
+        pendingOrientationBucket = lastOrientationBucket;
         orientationListener = new OrientationEventListener(this) {
             @Override public void onOrientationChanged(int degrees) {
                 if (!recording || stopping || degrees == ORIENTATION_UNKNOWN) return;
                 int bucket = (degrees >= 45 && degrees < 135) || (degrees >= 225 && degrees < 315) ? 1 : 0;
-                if (bucket != lastOrientationBucket) {
+                if (bucket == pendingOrientationBucket) return;
+                pendingOrientationBucket = bucket;
+                Diag.log("rotacao: sensor " + degrees + " graus, nova orientacao="
+                        + (bucket == 1 ? "horizontal" : "vertical") + " (aguardando estabilizar)");
+                // Debounce: so confirma se ficar na nova orientacao.
+                handler.postDelayed(() -> {
+                    if (!recording || stopping) return;
+                    if (pendingOrientationBucket != bucket) return;
+                    if (bucket == lastOrientationBucket) return;
                     lastOrientationBucket = bucket;
-                    boolean newLandscape = bucket == 1;
-                    handler.post(() -> rotateSegment(newLandscape));
-                }
+                    rotateSegment(bucket == 1);
+                }, 800);
             }
         };
-        if (orientationListener.canDetectOrientation()) orientationListener.enable();
+        if (orientationListener.canDetectOrientation()) {
+            orientationListener.enable();
+            Diag.log("rotacao: acompanhando (sem interromper a gravacao)");
+        } else {
+            Diag.log("rotacao: aparelho nao detecta orientacao");
+        }
     }
 
-    /** Acompanhar rotação: fecha a parte atual e abre outra na nova orientação. */
+    /**
+     * Acompanhar rotacao SEM derrubar a gravacao.
+     * Antes: fechava o segmento e recriava VirtualDisplay/MediaRecorder
+     * na mesma projecao, com join do audio na thread principal. Isso
+     * travava/desligava o app ao girar (campo 19/12/2026).
+     * Agora: a gravacao continua no mesmo segmento, em segundo plano,
+     * ate a pessoa parar. O espelhamento do Android acomoda o conteudo
+     * girado na tela de gravacao atual.
+     */
     private void rotateSegment(boolean newLandscape) {
-        if (!recording || stopping || newLandscape == landscape) return;
-        try {
-            stopRecorderOnly();
-            landscape = newLandscape;
-            startSegment(landscape);
-            status = "Orientação mudou, nova parte em " + (landscape ? "horizontal" : "vertical") + ".";
-            updateNotification();
-        } catch (Exception e) {
-            Log.e(TAG, "falha ao girar segmento", e);
-            status = "Falha ao acompanhar a rotação, encerrando e salvando o que gravou.";
-            stopRecording();
-        }
+        if (!recording || stopping) return;
+        landscape = newLandscape;
+        Diag.log("rotacao: confirmada para " + (landscape ? "horizontal" : "vertical")
+                + ", gravacao continua sem interrupcao em " + currentDims);
+        status = "Orientação mudou para " + (landscape ? "horizontal" : "vertical")
+                + ", gravação continua.";
+        updateNotification();
     }
 
     private void stopRecorderOnly() {
@@ -452,17 +516,41 @@ public class RecordService extends Service {
         stopping = true;
         recording = false;
         finalMillis = SystemClock.elapsedRealtime() - startElapsed;
+        Diag.log("gravacao: parada iniciada, duracao=" + (finalMillis / 1000) + "s, segmentos="
+                + segments.size());
         handler.removeCallbacks(ceilingWatch);
         if (orientationListener != null) orientationListener.disable();
-        stopRecorderOnly();
-        cleanupCapture();
         processing = true;
         processPercent = 0;
         processLabel = "Processando vídeo…";
         status = processLabel;
         updateNotification();
-        // Validar e publicar fora da thread principal
-        new Thread(this::publishSegments).start();
+        // Parar recorder/audio pode levar segundos (join): fora da
+        // thread principal pra nao travar nem derrubar o app.
+        new Thread(() -> {
+            stopRecorderOnly();
+            cleanupCapture();
+            publishSegments();
+        }, "frogg-stop").start();
+    }
+
+    private void acquireWakeLock() {
+        try {
+            PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Frogg:gravacao");
+            wakeLock.setReferenceCounted(false);
+            wakeLock.acquire(6L * 3600 * 1000);
+            Diag.log("servico: wake lock adquirido (segundo plano estavel)");
+        } catch (Exception e) {
+            Diag.log("servico: wake lock falhou", e);
+        }
+    }
+
+    private void releaseWakeLock() {
+        try {
+            if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
+        } catch (Exception ignored) {}
+        wakeLock = null;
     }
 
     private void cleanupCapture() {
@@ -516,6 +604,8 @@ public class RecordService extends Service {
                         : baseName + "_parte" + (i + 1) + ".mp4";
                 processLabel = "Validando vídeo…";
                 if (!isValidVideo(tmp)) {
+                    Diag.log("processamento: segmento invalido mantido temporario: "
+                            + tmp.getName() + " (" + tmp.length() + " bytes)");
                     Log.w(TAG, "segmento inválido, mantido temporário: " + tmp);
                     processDoneBytes += tmp.length();
                     setProcessProgress(processDoneBytes, processTotalBytes, "Processando vídeo…");
@@ -524,6 +614,7 @@ public class RecordService extends Service {
                 try {
                     publishToGallery(tmp, name);
                     saved.add(name);
+                    Diag.log("processamento: salvo na galeria " + name);
                     if (!tmp.delete()) Log.w(TAG, "não apagou temporário " + tmp);
                 } catch (Exception e) {
                     Log.e(TAG, "falha ao publicar " + name, e);
@@ -544,8 +635,10 @@ public class RecordService extends Service {
                 status = "A gravação não gerou vídeo válido.";
             }
         } finally {
+            Diag.log("processamento: terminou, status=" + status);
             processing = false;
             processLabel = "";
+            releaseWakeLock();
             handler.post(() -> {
                 stopForeground(true);
                 stopSelf();

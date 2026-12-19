@@ -29,6 +29,8 @@ public class SapoTileService extends TileService {
 
     @Override public void onClick() {
         super.onClick();
+        Diag.init(this);
+        Diag.log("painel: botao tocado, gravando=" + RecordService.recording);
         if (RecordService.recording) {
             startService(new Intent(this, RecordService.class).setAction(RecordService.ACTION_STOP));
             refresh();
