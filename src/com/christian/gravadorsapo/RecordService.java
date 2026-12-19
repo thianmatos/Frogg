@@ -129,6 +129,9 @@ public class RecordService extends Service {
     private int lastOrientationBucket = -1;
     private int pendingOrientationBucket = -1;
     private boolean stopping = false;
+    private volatile boolean rotating = false;
+    private long segmentStartElapsed = 0;
+    private long framesBase = 0;
     private PowerManager.WakeLock wakeLock;
     private long lastStatsMs = 0;
     private long lastStatsBytes = 0;
@@ -153,7 +156,7 @@ public class RecordService extends Service {
                         + String.format(Locale.US, "%.2f", mbps) + " MB/s, dims=" + currentDims
                         + ", caminho=" + encoderPath + ", quadros=" + framesEncoded
                         + ", fpsReal~" + String.format(Locale.US, "%.1f",
-                                framesEncoded * 1000.0 / Math.max(1, now - startElapsed))
+                                (framesBase + framesEncoded) * 1000.0 / Math.max(1, now - startElapsed))
                         + ", descartesEst=" + framesDroppedEst
                         + ", " + Diag.batteryInfo(RecordService.this));
                 lastStatsMs = now; lastStatsBytes = total;
@@ -274,6 +277,7 @@ public class RecordService extends Service {
 
     private void startSegment(boolean land) throws Exception {
         segmentIndex++;
+        segmentStartElapsed = SystemClock.elapsedRealtime();
         File dir = new File(getExternalFilesDir(null), "temporario");
         if (!dir.exists()) dir.mkdirs();
         File out = new File(dir, baseName + "_parte" + segmentIndex + ".mp4");
@@ -309,7 +313,7 @@ public class RecordService extends Service {
                             + " a " + (br / 1000000) + " Mbps/" + currentFps
                             + " fps, tentando MediaRecorder", e);
                     stopSystemAudio(seg);
-                    releaseCodecPath();
+                    releaseCodecPath(rotating);
                     try { out.delete(); } catch (Exception ignored) {}
                 }
                 // 2) Fallback MediaRecorder (caminho provado ate v0.7).
@@ -321,7 +325,7 @@ public class RecordService extends Service {
                     Diag.log("encoder: MediaRecorder recusado " + d[0] + "x" + d[1]
                             + " a " + (br / 1000000) + " Mbps", e);
                     stopSystemAudio(seg);
-                    releaseRecorderAndDisplay();
+                    releaseRecorderAndDisplay(rotating);
                     try { out.delete(); } catch (Exception ignored) {}
                 }
             }
@@ -361,10 +365,18 @@ public class RecordService extends Service {
                 codecSurface = videoCodec.createInputSurface();
                 videoMuxer = new MediaMuxer(out.getAbsolutePath(),
                         MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
-                virtualDisplay = projection.createVirtualDisplay(
-                        "Frogg", d[0], d[1], densityDpi,
-                        DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                        codecSurface, null, null);
+                if (virtualDisplay == null) {
+                    virtualDisplay = projection.createVirtualDisplay(
+                            "Frogg", d[0], d[1], densityDpi,
+                            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                            codecSurface, null, null);
+                } else {
+                    // Mesma projecao, mesmo VirtualDisplay: so muda
+                    // tamanho e superficie. Criar outro VirtualDisplay
+                    // na mesma projecao e recusado no Android novo.
+                    virtualDisplay.resize(d[0], d[1], densityDpi);
+                    virtualDisplay.setSurface(codecSurface);
+                }
                 if (virtualDisplay == null)
                     throw new IllegalStateException("VirtualDisplay nulo");
                 framesEncoded = 0; framesDroppedEst = 0; lastFramePtsUs = -1;
@@ -451,9 +463,14 @@ public class RecordService extends Service {
         drainThread.start();
     }
 
-    private void releaseCodecPath() {
-        try { if (virtualDisplay != null) virtualDisplay.release(); } catch (Exception ignored) {}
-        virtualDisplay = null;
+    private void releaseCodecPath() { releaseCodecPath(false); }
+    private void releaseCodecPath(boolean keepDisplay) {
+        if (keepDisplay) {
+            try { if (virtualDisplay != null) virtualDisplay.setSurface(null); } catch (Exception ignored) {}
+        } else {
+            try { if (virtualDisplay != null) virtualDisplay.release(); } catch (Exception ignored) {}
+            virtualDisplay = null;
+        }
         Thread dt = drainThread;
         drainThread = null;
         if (videoCodec != null) {
@@ -490,10 +507,15 @@ public class RecordService extends Service {
             recorder.setAudioSamplingRate(44100);
         }
         recorder.prepare();
-        virtualDisplay = projection.createVirtualDisplay(
-                "Frogg", d[0], d[1], densityDpi,
-                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                recorder.getSurface(), null, null);
+        if (virtualDisplay == null) {
+            virtualDisplay = projection.createVirtualDisplay(
+                    "Frogg", d[0], d[1], densityDpi,
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                    recorder.getSurface(), null, null);
+        } else {
+            virtualDisplay.resize(d[0], d[1], densityDpi);
+            virtualDisplay.setSurface(recorder.getSurface());
+        }
         long videoStartMs = SystemClock.elapsedRealtime();
         recorder.start();
         currentDims = d[0] + "x" + d[1];
@@ -666,47 +688,95 @@ public class RecordService extends Service {
         pendingOrientationBucket = lastOrientationBucket;
         orientationListener = new OrientationEventListener(this) {
             @Override public void onOrientationChanged(int degrees) {
-                if (!recording || stopping || degrees == ORIENTATION_UNKNOWN) return;
-                int bucket = (degrees >= 45 && degrees < 135) || (degrees >= 225 && degrees < 315) ? 1 : 0;
+                if (!recording || stopping || rotating || degrees == ORIENTATION_UNKNOWN) return;
+                // Histerese: so zonas claras contam. Perto da diagonal
+                // (ex.: 314/315 graus no diagnostico) nao flipa nem loga.
+                int bucket;
+                if ((degrees >= 60 && degrees <= 120) || (degrees >= 240 && degrees <= 300)) bucket = 1;
+                else if (degrees >= 330 || degrees <= 30 || (degrees >= 150 && degrees <= 210)) bucket = 0;
+                else return;
                 if (bucket == pendingOrientationBucket) return;
                 pendingOrientationBucket = bucket;
                 Diag.log("rotacao: sensor " + degrees + " graus, nova orientacao="
                         + (bucket == 1 ? "horizontal" : "vertical") + " (aguardando estabilizar)");
-                // Debounce: so confirma se ficar na nova orientacao.
-                handler.postDelayed(() -> {
-                    if (!recording || stopping) return;
-                    if (pendingOrientationBucket != bucket) return;
-                    if (bucket == lastOrientationBucket) return;
-                    lastOrientationBucket = bucket;
-                    rotateSegment(bucket == 1);
-                }, 800);
+                final int target = bucket;
+                handler.postDelayed(new Runnable() {
+                    @Override public void run() {
+                        if (!recording || stopping || rotating) return;
+                        if (pendingOrientationBucket != target) return;
+                        if (target == lastOrientationBucket) return;
+                        if (SystemClock.elapsedRealtime() - segmentStartElapsed < 2000) {
+                            handler.postDelayed(this, 1000);
+                            return;
+                        }
+                        lastOrientationBucket = target;
+                        rotateSegment(target == 1);
+                    }
+                }, 700);
             }
         };
         if (orientationListener.canDetectOrientation()) {
             orientationListener.enable();
-            Diag.log("rotacao: acompanhando (sem interromper a gravacao)");
+            Diag.log("rotacao: acompanhando de verdade, troca dimensoes ao girar");
         } else {
             Diag.log("rotacao: aparelho nao detecta orientacao");
         }
     }
 
     /**
-     * Acompanhar rotacao SEM derrubar a gravacao.
-     * Antes: fechava o segmento e recriava VirtualDisplay/MediaRecorder
-     * na mesma projecao, com join do audio na thread principal. Isso
-     * travava/desligava o app ao girar (campo 19/12/2026).
-     * Agora: a gravacao continua no mesmo segmento, em segundo plano,
-     * ate a pessoa parar. O espelhamento do Android acomoda o conteudo
-     * girado na tela de gravacao atual.
+     * Acompanhar rotacao DE VERDADE (v0.9): fecha o segmento atual e
+     * abre outro ja nas dimensoes da nova orientacao, reusando o mesmo
+     * VirtualDisplay (resize + setSurface) na mesma projecao.
+     * Tudo fora da thread principal, com trava anti-reentrada e
+     * debounce. Se o novo segmento falhar, tenta voltar pra orientacao
+     * anterior; se nem isso, encerra e publica as partes ja gravadas.
+     * O app nao desliga e a gravacao segue em segundo plano.
      */
-    private void rotateSegment(boolean newLandscape) {
-        if (!recording || stopping) return;
-        landscape = newLandscape;
-        Diag.log("rotacao: confirmada para " + (landscape ? "horizontal" : "vertical")
-                + ", gravacao continua sem interrupcao em " + currentDims);
-        status = "Orientação mudou para " + (landscape ? "horizontal" : "vertical")
-                + ", gravação continua.";
+    private void rotateSegment(final boolean newLandscape) {
+        if (!recording || stopping || rotating) return;
+        rotating = true;
+        final boolean oldLandscape = landscape;
+        Diag.log("rotacao: confirmada para " + (newLandscape ? "horizontal" : "vertical")
+                + ", trocando segmento de " + currentDims);
+        status = "Girando para " + (newLandscape ? "horizontal" : "vertical") + "…";
         updateNotification();
+        new Thread(() -> {
+            try {
+                framesBase += framesEncoded;
+                // Fecha segmento atual mantendo projecao/VirtualDisplay.
+                if (videoCodec != null) releaseCodecPath(true);
+                else {
+                    try { if (recorder != null) recorder.stop(); } catch (Exception ignored) {}
+                    releaseRecorderAndDisplay(true);
+                }
+                if (!segments.isEmpty()) stopSystemAudio(segments.get(segments.size() - 1));
+                if (stopping) return;
+                landscape = newLandscape;
+                try {
+                    startSegment(newLandscape);
+                } catch (Exception e) {
+                    Diag.log("rotacao: novo segmento falhou, tentando voltar", e);
+                    landscape = oldLandscape;
+                    lastOrientationBucket = oldLandscape ? 1 : 0;
+                    pendingOrientationBucket = lastOrientationBucket;
+                    startSegment(oldLandscape);
+                }
+                Diag.log("rotacao: segmento " + segmentIndex + " gravando " + currentDims
+                        + " (" + (landscape ? "horizontal" : "vertical") + "), sem desligar");
+                status = "Gravando " + currentDims + " (" + (landscape ? "horizontal" : "vertical") + ").";
+                updateNotification();
+            } catch (Exception e) {
+                Diag.log("rotacao: troca falhou de vez, encerrando e salvando partes", e);
+                status = "A rotação interrompeu a gravação; salvando as partes gravadas.";
+                handler.post(this::stopRecordingFromRotation);
+            } finally {
+                rotating = false;
+            }
+        }, "frogg-rotate").start();
+    }
+
+    private void stopRecordingFromRotation() {
+        if (recording && !stopping) stopRecording();
     }
 
     private void stopRecorderOnly() {
@@ -719,9 +789,14 @@ public class RecordService extends Service {
         if (!segments.isEmpty()) stopSystemAudio(segments.get(segments.size() - 1));
     }
 
-    private void releaseRecorderAndDisplay() {
-        try { if (virtualDisplay != null) virtualDisplay.release(); } catch (Exception ignored) {}
-        virtualDisplay = null;
+    private void releaseRecorderAndDisplay() { releaseRecorderAndDisplay(false); }
+    private void releaseRecorderAndDisplay(boolean keepDisplay) {
+        if (keepDisplay) {
+            try { if (virtualDisplay != null) virtualDisplay.setSurface(null); } catch (Exception ignored) {}
+        } else {
+            try { if (virtualDisplay != null) virtualDisplay.release(); } catch (Exception ignored) {}
+            virtualDisplay = null;
+        }
         try { if (recorder != null) { recorder.reset(); recorder.release(); } } catch (Exception ignored) {}
         recorder = null;
     }
@@ -743,6 +818,10 @@ public class RecordService extends Service {
         // Parar recorder/audio pode levar segundos (join): fora da
         // thread principal pra nao travar nem derrubar o app.
         new Thread(() -> {
+            long wait0 = SystemClock.elapsedRealtime();
+            while (rotating && SystemClock.elapsedRealtime() - wait0 < 10000) {
+                try { Thread.sleep(100); } catch (InterruptedException ignored) {}
+            }
             stopRecorderOnly();
             cleanupCapture();
             publishSegments();
@@ -769,6 +848,8 @@ public class RecordService extends Service {
     }
 
     private void cleanupCapture() {
+        try { if (virtualDisplay != null) virtualDisplay.release(); } catch (Exception ignored) {}
+        virtualDisplay = null;
         try { if (projection != null) projection.stop(); } catch (Exception ignored) {}
         projection = null;
     }
