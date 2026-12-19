@@ -69,6 +69,12 @@ public class MainActivity extends Activity {
     private String pendingUpdateUrl = "";
     private boolean aguardandoPermissaoInstalar = false;
     private boolean checkingUpdate = false;
+    private boolean checkingUpdateManual = false;
+    private String updateButtonResult = "";
+    private final Runnable clearUpdateButtonResult = () -> {
+        updateButtonResult = "";
+        refreshUpdateButton();
+    };
     private LinearLayout tetoRow, qualidadeRow, orientRow, micRow, temaRow;
     private static boolean splashShown = false;
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -341,7 +347,7 @@ public class MainActivity extends Activity {
         lastView.setPadding(dp(8), dp(22), dp(8), 0);
         root.addView(lastView);
 
-        TextView credit = text("Frogg v0.10 · By @thianmatos", 12, muted, false);
+        TextView credit = text("Frogg v0.11 · By @thianmatos", 12, muted, false);
         credit.setGravity(Gravity.CENTER);
         credit.setPadding(0, dp(10), 0, 0);
         root.addView(credit);
@@ -746,11 +752,34 @@ public class MainActivity extends Activity {
 
     private void refreshUpdateButton() {
         if (updateButton == null) return;
-        updateButton.setText(pendingDownloadedApk() != null
-                ? "Instalar atualização" : "Buscar atualizações");
+        boolean buscando = checkingUpdate && checkingUpdateManual;
+        updateButton.setEnabled(!buscando);
+        updateButton.setClickable(!buscando);
+        updateButton.setAlpha(buscando ? 0.55f : 1f);
+        if (buscando) {
+            updateButton.setText("Buscando atualização…");
+        } else if (!updateButtonResult.isEmpty()) {
+            updateButton.setText(updateButtonResult);
+        } else {
+            updateButton.setText(pendingDownloadedApk() != null
+                    ? "Instalar atualização" : "Buscar atualizações");
+        }
+    }
+
+    /** Resultado visivel no proprio botao (o status fica no topo,
+     *  fora da vista de quem tocou no fim da tela). Volta ao rotulo
+     *  normal depois de alguns segundos; tocar de novo busca de novo. */
+    private void showUpdateButtonResult(String texto) {
+        handler.removeCallbacks(clearUpdateButtonResult);
+        updateButtonResult = texto;
+        refreshUpdateButton();
+        handler.postDelayed(clearUpdateButtonResult, 6000);
     }
 
     private void onUpdateButtonPressed() {
+        if (checkingUpdate) return;
+        handler.removeCallbacks(clearUpdateButtonResult);
+        updateButtonResult = "";
         if (pendingDownloadedApk() != null) {
             if (canInstallPackages()) launchUpdateInstaller();
             else requestInstallPermission();
@@ -760,6 +789,7 @@ public class MainActivity extends Activity {
         String url = prefs().getString("update_avail_url", "");
         if (!ver.isEmpty() && !url.isEmpty()
                 && UpdateCheckReceiver.compareVersions(ver, appVersion()) > 0) {
+            showUpdateButtonResult("Atualização v" + ver + " disponível");
             showUpdateDialog(ver, prefs().getLong("update_avail_size", 0),
                     prefs().getString("update_avail_body", ""), url,
                     prefs().getString("update_avail_name", ""));
@@ -772,8 +802,15 @@ public class MainActivity extends Activity {
     private void checkForUpdate(final boolean manual) {
         if (checkingUpdate) return;
         checkingUpdate = true;
-        if (manual && statusView != null)
-            statusView.setText("Buscando atualização no GitHub…");
+        checkingUpdateManual = manual;
+        if (manual) {
+            handler.removeCallbacks(clearUpdateButtonResult);
+            updateButtonResult = "";
+            Diag.log("atualizacao: busca manual iniciada");
+            if (statusView != null)
+                statusView.setText("Buscando atualização no GitHub…");
+            refreshUpdateButton();
+        }
         new Thread(() -> {
             String bestVer = "", bestUrl = null, bestName = "", body = "";
             long bestSize = 0;
@@ -825,9 +862,16 @@ public class MainActivity extends Activity {
             final boolean fOk = ok;
             handler.post(() -> {
                 checkingUpdate = false;
+                checkingUpdateManual = false;
                 if (!fOk) {
-                    if (manual && statusView != null)
-                        statusView.setText("Não deu pra buscar agora. Confira a internet e tente de novo.");
+                    Diag.log("atualizacao: busca falhou (sem resposta do GitHub)");
+                    if (manual) {
+                        if (statusView != null)
+                            statusView.setText("Não deu pra buscar agora. Confira a internet e tente de novo.");
+                        showUpdateButtonResult("Não deu pra buscar. Toque pra tentar de novo");
+                    } else {
+                        refreshUpdateButton();
+                    }
                     return;
                 }
                 prefs().edit().putLong("update_last_check",
@@ -841,13 +885,21 @@ public class MainActivity extends Activity {
                             .putString("update_avail_url", fUrl)
                             .putString("update_avail_name", fName)
                             .apply();
-                    if (manual) showUpdateDialog(fVer, fSize, fBody, fUrl, fName);
-                    else if (statusView != null && !RecordService.recording)
+                    Diag.log("atualizacao: v" + fVer + " disponivel");
+                    if (manual) {
+                        showUpdateButtonResult("Atualização v" + fVer + " disponível");
+                        showUpdateDialog(fVer, fSize, fBody, fUrl, fName);
+                    } else if (statusView != null && !RecordService.recording)
                         statusView.setText("Atualização v" + fVer + " disponível no botão abaixo.");
                 } else {
                     clearCachedUpdate();
-                    if (manual && statusView != null)
-                        statusView.setText("Você já está na versão mais recente (v" + appVersion() + ").");
+                    Diag.log("atualizacao: ja esta na versao mais recente v" + appVersion());
+                    if (manual) {
+                        if (statusView != null)
+                            statusView.setText("Você já está na versão mais recente (v" + appVersion() + ").");
+                        showUpdateButtonResult("Você já está na versão mais recente");
+                        return;
+                    }
                 }
                 refreshUpdateButton();
             });

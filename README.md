@@ -44,6 +44,8 @@ Baixando uma versão de fora, você pode estar instalando uma cópia alterada. S
 
 ## Versões
 
+- v0.11: botão Buscar atualizações com retorno visível: vira "Buscando atualização…" e desativa durante a busca, depois mostra no próprio botão se há atualização, se já está na versão mais recente ou se não deu pra buscar. Correções do diagnóstico v0.10: aviso de som mudo só quando nenhuma parte salva tem áudio (parte curta muda não apaga o som da parte principal) e validação de segmento por duração/dimensões, não por tamanho mínimo (fragmento inválido minúsculo é descartado em vez de acumular temporário, partes numeradas sem buraco).
+
 - v0.10: correção do início que não começava. Diagnóstico de campo (19/12, bateria 2%) mostrou pedido de início sem encoder e sem erro: a entrada em primeiro plano ficava fora da proteção e uma recusa do Android derrubava o início calada. Agora todo o início é protegido, com tentativa só-projeção se o tipo microfone for recusado, trava contra pedido duplicado, status honesto na tela e erro completo no diagnóstico.
 - v0.9: acompanhar rotação de verdade. Ao girar o celular, fecha o segmento atual e abre outro já nas dimensões da nova orientação (ex.: 540x1200 vira 1200x540), reusando a mesma captura, sem desligar o app e sem cortar o jogo. Partes salvas como parte 1, parte 2 na galeria. Correção do diagnóstico de campo em que o jogo horizontal ficava cortado no quadro vertical.
 

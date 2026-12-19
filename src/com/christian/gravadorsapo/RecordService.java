@@ -911,23 +911,32 @@ public class RecordService extends Service {
             Diag.log("processamento: inicio, trabalho estimado="
                     + (processTotalBytes / 1048576) + " MB, diretoPraGaleria="
                     + directPossible);
+            // Valida antes pra numerar so as partes que vao pra galeria
+            // (sem buraco parte2..parte6) e pra agregar o aviso de mudo:
+            // segmento curto mudo nao apaga o audio da parte principal.
+            boolean[] validVideo = new boolean[segments.size()];
+            int validCount = 0;
+            for (int i = 0; i < segments.size(); i++) {
+                validVideo[i] = isValidVideo(segments.get(i).video);
+                if (validVideo[i]) validCount++;
+            }
+            int savedAudible = 0, savedSilent = 0, partNumber = 0;
             List<String> saved = new ArrayList<>();
             for (int i = 0; i < segments.size(); i++) {
                 Seg seg = segments.get(i);
-                String name = segments.size() == 1
+                String name = validCount <= 1
                         ? baseName + ".mp4"
-                        : baseName + "_parte" + (i + 1) + ".mp4";
+                        : baseName + "_parte" + (partNumber + 1) + ".mp4";
                 boolean merge = seg.audio != null && !seg.audioSilent
                         && seg.audio.exists() && seg.audio.length() >= 1000;
                 if (seg.audio != null && !merge) {
-                    if (seg.audioSilent && systemAudioError.isEmpty()) {
-                        systemAudioError = audioMode == Prefs.AUDIO_MIC
-                                ? "O microfone veio mudo."
-                                : "O som do sistema veio mudo (o aplicativo pode bloquear a captura).";
-                    }
+                    // Sem aviso aqui: o mudo e decidido no conjunto ao
+                    // final (parte curta muda + parte principal com som
+                    // nao e gravacao muda).
                     try { seg.audio.delete(); } catch (Exception ignored) {}
                     seg.audio = null;
                 }
+                boolean audibleSaved = false;
                 if (merge && directPossible) {
                     long mergeWork = seg.video.length() + seg.audio.length();
                     long t0 = SystemClock.elapsedRealtime();
@@ -936,6 +945,7 @@ public class RecordService extends Service {
                         setProcessProgress(processDoneBytes, processTotalBytes,
                                 "Juntando áudio e vídeo…");
                         saved.add(name);
+                        partNumber++; savedAudible++;
                         Diag.log("processamento: merge direto pra galeria ok em "
                                 + ((SystemClock.elapsedRealtime() - t0) / 1000)
                                 + "s, salvo " + name);
@@ -956,6 +966,7 @@ public class RecordService extends Service {
                     if (mergeAudioVideo(seg.video, seg.audio, seg.audioOffsetUs, merged)) {
                         try { seg.video.delete(); seg.audio.delete(); } catch (Exception ignored) {}
                         merged.renameTo(seg.video);
+                        audibleSaved = true;
                     } else {
                         try { seg.audio.delete(); } catch (Exception ignored) {}
                     }
@@ -968,10 +979,23 @@ public class RecordService extends Service {
                 }
                 File tmp = seg.video;
                 processLabel = "Validando vídeo…";
-                if (!isValidVideo(tmp)) {
-                    Diag.log("processamento: segmento invalido mantido temporario: "
-                            + tmp.getName() + " (" + tmp.length() + " bytes)");
-                    Log.w(TAG, "segmento inválido, mantido temporário: " + tmp);
+                if (!validVideo[i] && !audibleSaved) {
+                    // Fragmento minusculo sem duracao valida nao e video
+                    // recuperavel: descarta em vez de acumular temporario
+                    // pra sempre. Arquivo maior invalido continua guardado.
+                    if (tmp.length() < 10_000) {
+                        Diag.log("processamento: fragmento invalido pequeno descartado: "
+                                + tmp.getName() + " (" + tmp.length() + " bytes)");
+                        try { tmp.delete(); } catch (Exception ignored) {}
+                        if (seg.audio != null) {
+                            try { seg.audio.delete(); } catch (Exception ignored) {}
+                            seg.audio = null;
+                        }
+                    } else {
+                        Diag.log("processamento: segmento invalido mantido temporario: "
+                                + tmp.getName() + " (" + tmp.length() + " bytes)");
+                        Log.w(TAG, "segmento inválido, mantido temporário: " + tmp);
+                    }
                     processDoneBytes += tmp.length();
                     setProcessProgress(processDoneBytes, processTotalBytes, "Processando vídeo…");
                     continue;
@@ -980,6 +1004,8 @@ public class RecordService extends Service {
                     long t0 = SystemClock.elapsedRealtime();
                     publishToGallery(tmp, name);
                     saved.add(name);
+                    partNumber++;
+                    if (audibleSaved) savedAudible++; else savedSilent++;
                     Diag.log("processamento: salvo na galeria " + name + ", copia levou "
                             + ((SystemClock.elapsedRealtime() - t0) / 1000) + "s");
                     if (!tmp.delete()) Log.w(TAG, "não apagou temporário " + tmp);
@@ -989,6 +1015,16 @@ public class RecordService extends Service {
                 }
             }
             processPercent = 100;
+            // Aviso de mudo so se NENHUMA parte salva tiver audio.
+            if (!saved.isEmpty() && savedAudible == 0 && savedSilent > 0
+                    && audioMode != Prefs.AUDIO_NENHUM
+                    && systemAudioError.isEmpty()) {
+                systemAudioError = audioMode == Prefs.AUDIO_MIC
+                        ? "O microfone veio mudo."
+                        : "O som do sistema veio mudo (o aplicativo pode bloquear a captura).";
+            }
+            Diag.log("processamento: partes salvas=" + saved.size()
+                    + ", comAudio=" + savedAudible + ", mudas=" + savedSilent);
             if (!saved.isEmpty()) {
                 Prefs.setUltimoArquivo(this, saved.get(saved.size() - 1));
                 if (status == null || !status.contains("Teto")) {
@@ -1156,12 +1192,19 @@ public class RecordService extends Service {
     }
 
     private boolean isValidVideo(File f) {
-        if (f == null || !f.exists() || f.length() < 10_000) return false;
+        // Tamanho sozinho nao decide: segmento curto de tela parada
+        // pode ter poucos KB e ser video valido (parte1 de 6240 bytes
+        // no diagnostico 19/12). Quem decide e duracao + dimensoes.
+        if (f == null || !f.exists() || f.length() < 1024) return false;
         MediaMetadataRetriever r = new MediaMetadataRetriever();
         try {
             r.setDataSource(f.getAbsolutePath());
             String dur = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
-            return dur != null && Long.parseLong(dur) > 0;
+            String w = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH);
+            String h = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT);
+            return dur != null && Long.parseLong(dur) > 0
+                    && w != null && Integer.parseInt(w) > 0
+                    && h != null && Integer.parseInt(h) > 0;
         } catch (Exception e) {
             return false;
         } finally {
