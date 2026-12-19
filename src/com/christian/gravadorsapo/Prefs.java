@@ -19,8 +19,15 @@ final class Prefs {
     static boolean travarOrientacao(Context c) { return sp(c).getBoolean("travar", true); }
     static void setTravarOrientacao(Context c, boolean v) { sp(c).edit().putBoolean("travar", v).apply(); }
 
-    static boolean microfone(Context c) { return sp(c).getBoolean("mic", true); }
-    static void setMicrofone(Context c, boolean v) { sp(c).edit().putBoolean("mic", v).apply(); }
+    /** 0 = som do sistema, 1 = microfone, 2 = sem áudio.
+     *  Migração: quem já usava mantém microfone ligado/desligado. */
+    static final int AUDIO_SISTEMA = 0, AUDIO_MIC = 1, AUDIO_NENHUM = 2;
+    static int audioMode(Context c) {
+        if (sp(c).contains("audio_mode")) return sp(c).getInt("audio_mode", AUDIO_SISTEMA);
+        return sp(c).getBoolean("mic", true) ? AUDIO_MIC : AUDIO_NENHUM;
+    }
+    static void setAudioMode(Context c, int v) { sp(c).edit().putInt("audio_mode", v).apply(); }
+    static boolean microfone(Context c) { return audioMode(c) == AUDIO_MIC; }
 
     /** 0 = seguir o sistema, 1 = claro, 2 = escuro */
     static int tema(Context c) { return sp(c).getInt("tema", 0); }

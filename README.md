@@ -12,13 +12,14 @@ O custo dele é armazenamento. Pra manter essa qualidade, ele usa espaço tempor
 
 ## O que ele faz
 
-- Grava em Full HD 30 fps, vertical ou horizontal conforme o celular estiver
+- Grava na proporção real do celular (lado curto em Full HD), 30 fps, vertical ou horizontal conforme o celular estiver
 - Reconhece a orientação e deixa você escolher: travar na orientação do início ou acompanhar a rotação
 - Cronômetro grande mostra o tempo da gravação e congela no tempo final
 - Teto temporário escolhido por você (5, 10, 15, 20 ou 30 GB) com o tempo estimado na tela
 - Ao bater no teto, para e salva sozinho
 - O temporário só some depois que o vídeo final é validado e entra na galeria
-- Microfone ligado ou desligado
+- Áudio em 3 opções: gravar som do sistema, gravar microfone ou não gravar áudio
+- Barra de progresso mostra o processamento do vídeo ao salvar (juntar áudio, validar e mandar pra galeria)
 - Botão no painel rápido do Android pra ligar e desligar a gravação
 - Tema claro, escuro ou seguindo o sistema, com o sapo trocando junto
 - Atualização dentro do app: ele busca no GitHub uma vez por dia e o botão Buscar atualizações baixa e instala sem sair do Frogg
@@ -28,7 +29,7 @@ O custo dele é armazenamento. Pra manter essa qualidade, ele usa espaço tempor
 - O Android pede a permissão de gravar a tela a cada gravação. Nenhum app legítimo pula isso.
 - Tela de banco, streaming e janela segura aparece preta na gravação. É proteção do Android.
 - Sem espaço livre generoso, não tem qualidade máxima. O app mostra o espaço livre e o tempo estimado antes de gravar.
-- Áudio interno de jogo ainda não entrou. Por enquanto é microfone ou silêncio.
+- Som do sistema depende do aplicativo gravado permitir a captura interna. Jogo que bloqueia sai sem esse som, e o Frogg avisa na tela.
 
 ## Baixe só o oficial
 
@@ -37,6 +38,9 @@ Sempre baixe o Frogg pela página oficial: https://github.com/thianmatos/Frogg/r
 Baixando uma versão de fora, você pode estar instalando uma cópia alterada. Se alguém te mandou o APK por fora, apague e baixe do oficial.
 
 ## Versões
+
+- v0.5: gravação na proporção real do aparelho (sem faixa 16:9), áudio em 3 opções (som do sistema, microfone ou nenhum), barra de progresso do processamento ao salvar e By @thianmatos na base da abertura.
+- v0.4: versão de teste das correções de proporção e áudio, não lançada.
 
 - v0.3: lançamento no GitHub, mensagem de boas-vindas com a proposta e o custo em armazenamento, By @thianmatos na abertura, atualização dentro do app com checagem diária no GitHub e botão Buscar atualizações / Instalar atualização.
 - v0.2: nome Frogg, seletor de tema Sistema/Claro/Escuro, abertura animada com o nome na fonte do autor.

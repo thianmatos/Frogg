@@ -15,6 +15,7 @@ import android.widget.Toast;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -60,6 +61,9 @@ public class MainActivity extends Activity {
     private int bg, fg, muted, cardBg, chipSelBg, chipSelFg;
     private TextView timerView, statusView, estimateView, freeView, lastView;
     private TextView recordButton;
+    private LinearLayout processCard;
+    private ProgressBar processBar;
+    private TextView processText;
     private TextView updateButton;
     private File pendingUpdateFile;
     private String pendingUpdateUrl = "";
@@ -154,14 +158,16 @@ public class MainActivity extends Activity {
         np.setMargins(0, dp(6), 0, 0);
         col.addView(nome, np);
 
+        // Credito na base da abertura, perto da barra de gestos,
+        // nao logo abaixo dos PNGs do mascote e do nome.
         TextView credit = text("By @thianmatos", 13, muted, false);
         credit.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT);
-        cp.gravity = Gravity.CENTER_HORIZONTAL;
-        cp.setMargins(0, dp(10), 0, 0);
-        col.addView(credit, cp);
+        FrameLayout.LayoutParams cp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT);
+        cp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+        cp.setMargins(0, 0, 0, dp(28));
+        frame.addView(credit, cp);
 
         mascot.setAlpha(0f); mascot.setScaleX(0.82f); mascot.setScaleY(0.82f);
         mascot.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(550).start();
@@ -224,7 +230,7 @@ public class MainActivity extends Activity {
         timerView.setGravity(Gravity.CENTER);
         root.addView(timerView);
 
-        statusView = text("Pronto pra gravar em Full HD 30 fps", 15, muted, false);
+        statusView = text("Pronto pra gravar na proporção do celular, 30 fps", 15, muted, false);
         statusView.setGravity(Gravity.CENTER);
         statusView.setPadding(dp(8), dp(2), dp(8), dp(18));
         root.addView(statusView);
@@ -238,6 +244,33 @@ public class MainActivity extends Activity {
         bp.setMargins(dp(16), 0, dp(16), dp(24));
         recordButton.setOnClickListener(v -> onRecordPressed());
         root.addView(recordButton, bp);
+
+        // Barra de progresso do processamento (juntar audio, validar
+        // e salvar na galeria), so aparece enquanto processa.
+        processCard = new LinearLayout(this);
+        processCard.setOrientation(LinearLayout.VERTICAL);
+        processCard.setBackground(rounded(cardBg, 24));
+        processCard.setPadding(dp(18), dp(14), dp(18), dp(14));
+        processText = text("Processando vídeo… 0%", 14, fg, true);
+        processText.setGravity(Gravity.CENTER);
+        processCard.addView(processText);
+        processBar = new ProgressBar(this, null,
+                android.R.attr.progressBarStyleHorizontal);
+        processBar.setMax(100);
+        processBar.setProgressTintList(ColorStateList.valueOf(fg));
+        processBar.setProgressBackgroundTintList(
+                ColorStateList.valueOf(dark ? Color.rgb(60, 60, 60)
+                        : Color.rgb(215, 215, 215)));
+        LinearLayout.LayoutParams pbp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(10));
+        pbp.setMargins(0, dp(10), 0, 0);
+        processCard.addView(processBar, pbp);
+        LinearLayout.LayoutParams pcp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        pcp.setMargins(dp(16), 0, dp(16), dp(24));
+        processCard.setVisibility(View.GONE);
+        root.addView(processCard, pcp);
 
         // Teto em GB
         root.addView(sectionLabel("Teto temporário"));
@@ -271,14 +304,20 @@ public class MainActivity extends Activity {
         // Microfone
         root.addView(sectionLabel("Áudio"));
         micRow = chipRow();
+        micRow.setOrientation(LinearLayout.VERTICAL);
         root.addView(micRow);
+        TextView audioHint = text("Som do sistema grava o áudio interno do jogo ou vídeo. "
+                + "Se o aplicativo bloquear a captura, a gravação sai sem esse som.",
+                13, muted, false);
+        audioHint.setPadding(dp(4), dp(8), dp(4), dp(4));
+        root.addView(audioHint);
 
         lastView = text("", 13, muted, false);
         lastView.setGravity(Gravity.CENTER);
         lastView.setPadding(dp(8), dp(22), dp(8), 0);
         root.addView(lastView);
 
-        TextView credit = text("Frogg v0.3 · By @thianmatos", 12, muted, false);
+        TextView credit = text("Frogg v0.5 · By @thianmatos", 12, muted, false);
         credit.setGravity(Gravity.CENTER);
         credit.setPadding(0, dp(10), 0, 0);
         root.addView(credit);
@@ -339,7 +378,7 @@ public class MainActivity extends Activity {
         long min = Prefs.minutosEstimados(Prefs.tetoGb(this));
         estimateView.setText("Com teto de " + Prefs.tetoGb(this) + " GB: cerca de "
                 + (min >= 60 ? (min / 60) + " h " + (min % 60) + " min" : min + " min")
-                + " de vídeo Full HD 30 fps.");
+                + " de vídeo na proporção do celular, 30 fps.");
         freeView.setText("Espaço livre no aparelho: " + freeGb() + " GB.");
 
         orientRow.removeAllViews();
@@ -366,14 +405,20 @@ public class MainActivity extends Activity {
         }
 
         micRow.removeAllViews();
-        micRow.addView(chip("Microfone ligado", Prefs.microfone(this), v -> {
-            Prefs.setMicrofone(this, true);
-            refreshChips();
-        }));
-        micRow.addView(chip("Sem microfone", !Prefs.microfone(this), v -> {
-            Prefs.setMicrofone(this, false);
-            refreshChips();
-        }));
+        String[] audios = {"Gravar som do sistema", "Gravar microfone", "Não gravar áudio"};
+        for (int i = 0; i < audios.length; i++) {
+            final int mode = i;
+            TextView c = chip(audios[i], Prefs.audioMode(this) == mode, v -> {
+                Prefs.setAudioMode(this, mode);
+                refreshChips();
+            });
+            LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT);
+            cp.setMargins(dp(3), dp(3), dp(3), dp(3));
+            c.setLayoutParams(cp);
+            micRow.addView(c);
+        }
     }
 
     private long freeGb() {
@@ -387,7 +432,23 @@ public class MainActivity extends Activity {
 
     private void refreshState() {
         if (timerView == null) return;
-        if (RecordService.recording) {
+        if (processCard != null) {
+            if (RecordService.processing) {
+                processCard.setVisibility(View.VISIBLE);
+                processBar.setProgress(RecordService.processPercent);
+                String label = RecordService.processLabel;
+                processText.setText((label == null || label.isEmpty()
+                        ? "Processando vídeo…" : label)
+                        + " " + RecordService.processPercent + "%");
+            } else {
+                processCard.setVisibility(View.GONE);
+            }
+        }
+        if (RecordService.processing) {
+            timerView.setText(formatTime(RecordService.finalMillis));
+            recordButton.setText("Processando…");
+            statusView.setText(RecordService.status);
+        } else if (RecordService.recording) {
             long ms = SystemClock.elapsedRealtime() - RecordService.startElapsed;
             timerView.setText(formatTime(ms));
             recordButton.setText("Parar");
@@ -473,7 +534,7 @@ public class MainActivity extends Activity {
 
     /** Mensagem depois da abertura: proposta e custo em armazenamento. */
     private void showWelcome() {
-        if (isFinishing() || RecordService.recording) return;
+        if (isFinishing() || RecordService.recording || RecordService.processing) return;
         final Dialog dialog = new Dialog(this);
         LinearLayout card = dialogCard(dialog);
         addDialogFrog(card);
@@ -888,11 +949,15 @@ public class MainActivity extends Activity {
     }
 
     private void onRecordPressed() {
+        if (RecordService.processing) {
+            statusView.setText("Aguarde terminar de processar a gravação anterior.");
+            return;
+        }
         if (RecordService.recording) {
             startService(new Intent(this, RecordService.class).setAction(RecordService.ACTION_STOP));
             return;
         }
-        boolean needMic = Prefs.microfone(this)
+        boolean needMic = Prefs.audioMode(this) != Prefs.AUDIO_NENHUM
                 && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED;
         boolean needNotif = Build.VERSION.SDK_INT >= 33
                 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED;
@@ -909,9 +974,9 @@ public class MainActivity extends Activity {
     @Override public void onRequestPermissionsResult(int code, String[] perms, int[] results) {
         super.onRequestPermissionsResult(code, perms, results);
         if (code == REQ_PERMS) {
-            if (Prefs.microfone(this)
+            if (Prefs.audioMode(this) != Prefs.AUDIO_NENHUM
                     && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                statusView.setText("Sem permissão de microfone. Desligue o microfone nos ajustes ou permita.");
+                statusView.setText("Sem permissão de áudio. Escolha Não gravar áudio nos ajustes ou permita.");
                 return;
             }
             requestCapture();
@@ -942,6 +1007,8 @@ public class MainActivity extends Activity {
                 .putExtra("resultCode", resultCode)
                 .putExtra("data", data)
                 .putExtra("landscape", landscape)
+                .putExtra("width", dm.widthPixels)
+                .putExtra("height", dm.heightPixels)
                 .putExtra("density", dm.densityDpi);
         if (Build.VERSION.SDK_INT >= 26) startForegroundService(svc);
         else startService(svc);
