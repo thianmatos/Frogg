@@ -64,6 +64,7 @@ public class RecordService extends Service {
 
     // Estado lido pela tela (polling simples, sem broadcast)
     static volatile boolean recording = false;
+    static volatile boolean starting = false;
     static volatile long startElapsed = 0;
     static volatile long finalMillis = 0;
     static volatile String status = "";
@@ -171,6 +172,21 @@ public class RecordService extends Service {
         }
     };
 
+    @Override public void onCreate() {
+        super.onCreate();
+        Diag.init(this);
+        final Thread.UncaughtExceptionHandler prev =
+                Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler((t, e) -> {
+            try {
+                Diag.log("app: falha nao tratada na thread " + t.getName(), e);
+                status = "O Frogg encontrou um erro e parou: " + e.getMessage();
+                starting = false;
+            } catch (Exception ignored) {}
+            if (prev != null) prev.uncaughtException(t, e);
+        });
+    }
+
     @Override public IBinder onBind(Intent intent) { return null; }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
@@ -188,7 +204,12 @@ public class RecordService extends Service {
             if (recording) stopRecording(); else if (!processing) stopSelf();
             return START_NOT_STICKY;
         }
-        if (recording) return START_STICKY;
+        if (recording || starting) {
+            Diag.log("gravacao: pedido de inicio ignorado, ja "
+                    + (recording ? "gravando" : "iniciando")
+                    + " (token de captura e de uso unico)");
+            return START_STICKY;
+        }
         if (processing) {
             status = "Aguarde terminar de processar a gravação anterior.";
             stopSelf();
@@ -210,9 +231,12 @@ public class RecordService extends Service {
                 + ", audio=" + audioMode + " (0 sistema, 1 microfone, 2 nenhum)"
                 + ", qualidade=" + Prefs.nomeQualidade(Prefs.qualidade(this))
                 + ", teto=" + Prefs.tetoGb(this) + " GB, " + Diag.batteryInfo(this));
-        startForegroundWithNotification();
-        acquireWakeLock();
+        starting = true;
+        status = "Iniciando gravação…";
         try {
+            startForegroundWithNotification();
+            Diag.log("servico: primeiro plano ativo");
+            acquireWakeLock();
             MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
             projection = mpm.getMediaProjection(resultCode, data);
             if (projection == null) throw new IllegalStateException("projeção nula");
@@ -230,8 +254,10 @@ public class RecordService extends Service {
             baseName = "Frogg_" + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
             segmentIndex = 0;
             segments.clear();
+            Diag.log("servico: projecao obtida, iniciando segmento");
             startSegment(landscape);
             recording = true;
+            starting = false;
             stopping = false;
             finalMillis = 0;
             startElapsed = SystemClock.elapsedRealtime();
@@ -244,12 +270,14 @@ public class RecordService extends Service {
             handler.postDelayed(ceilingWatch, 1000);
             if (followRotation) startOrientationWatch();
             updateNotification();
-        } catch (Exception e) {
+        } catch (Throwable e) {
             Diag.log("gravacao: falha ao iniciar", e);
             Log.e(TAG, "falha ao iniciar", e);
-            status = "Não consegui iniciar a gravação: " + e.getMessage();
+            status = "Não consegui iniciar a gravação: " + e.getMessage()
+                    + " Compartilhe o diagnóstico pra gente ver o motivo.";
             cleanupCapture();
             recording = false;
+            starting = false;
             releaseWakeLock();
             stopForeground(true);
             stopSelf();
@@ -1195,7 +1223,20 @@ public class RecordService extends Service {
             int type = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION;
             if (audioMode != Prefs.AUDIO_NENHUM)
                 type |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
-            startForeground(1, n, type);
+            try {
+                startForeground(1, n, type);
+            } catch (Throwable e) {
+                // Android novo pode recusar o tipo microfone em
+                // segundo plano ou com bateria critica (diagnostico
+                // 19/12 18:15, bateria 2%: inicio morria sem log
+                // porque isto ficava fora do try). Tenta so
+                // projecao; o audio segue e, se falhar, avisa honesto.
+                Diag.log("servico: primeiro plano com tipo " + type
+                        + " recusado, tentando so projecao", e);
+                startForeground(1, n,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
+                Diag.log("servico: primeiro plano so projecao ativo");
+            }
         } else {
             startForeground(1, n);
         }

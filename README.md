@@ -44,6 +44,7 @@ Baixando uma versão de fora, você pode estar instalando uma cópia alterada. S
 
 ## Versões
 
+- v0.10: correção do início que não começava. Diagnóstico de campo (19/12, bateria 2%) mostrou pedido de início sem encoder e sem erro: a entrada em primeiro plano ficava fora da proteção e uma recusa do Android derrubava o início calada. Agora todo o início é protegido, com tentativa só-projeção se o tipo microfone for recusado, trava contra pedido duplicado, status honesto na tela e erro completo no diagnóstico.
 - v0.9: acompanhar rotação de verdade. Ao girar o celular, fecha o segmento atual e abre outro já nas dimensões da nova orientação (ex.: 540x1200 vira 1200x540), reusando a mesma captura, sem desligar o app e sem cortar o jogo. Partes salvas como parte 1, parte 2 na galeria. Correção do diagnóstico de campo em que o jogo horizontal ficava cortado no quadro vertical.
 
 - v0.8: melhorias pra poupar o fps do jogo. Novo caminho MediaCodec com limite de quadros entregues ao encoder, sem B-frames, keyframe a cada 3 segundos e prioridade de tempo real, com MediaRecorder só como fallback. Novos modos Jogo fluido (nativa, 60 fps) e FPS máximo (resolução reduzida a 75%, no A06 540x1200). Áudio com buffers maiores e varredura de silêncio amostrada. Diagnóstico agora registra caminho do encoder, quadros, fps real e descartes estimados.
