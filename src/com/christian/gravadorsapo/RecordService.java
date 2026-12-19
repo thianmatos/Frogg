@@ -29,6 +29,7 @@ import android.os.Environment;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.ParcelFileDescriptor;
 import android.os.PowerManager;
 import android.os.SystemClock;
 import android.provider.MediaStore;
@@ -48,7 +49,8 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Gravação de tela Full HD 30 fps com codificação por hardware em bitrate alto.
+ * Gravação de tela 30 fps na resolução nativa do celular (padrão) ou
+ * Full HD opcional, codificação por hardware em bitrate alto proporcional.
  * O arquivo temporário só some depois que o vídeo final é validado e salvo
  * na galeria (Movies/Frogg). Teto em GB para automaticamente.
  */
@@ -72,8 +74,11 @@ public class RecordService extends Service {
     private int lastNotifiedPercent = -1;
 
     private void setProcessProgress(long done, long total, String label) {
-        processLabel = label;
         int pct = total > 0 ? (int) Math.min(100, done * 100 / total) : 0;
+        // Aceleracao: merge/copia chamam isto por amostra/bloco.
+        // So atualiza estado quando a porcentagem ou o rotulo mudam.
+        if (pct == processPercent && label.equals(processLabel) && pct < 100) return;
+        processLabel = label;
         processPercent = pct;
         status = label + " " + pct + "%";
         if (pct != lastNotifiedPercent && pct % 5 == 0) {
@@ -182,6 +187,8 @@ public class RecordService extends Service {
         Diag.log("gravacao: pedido de inicio, tela nativa=" + deviceW + "x" + deviceH
                 + ", horizontal=" + landscape + ", acompanharRotacao=" + followRotation
                 + ", audio=" + audioMode + " (0 sistema, 1 microfone, 2 nenhum)"
+                + ", qualidade=" + (Prefs.qualidade(this) == Prefs.QUALIDADE_FULL_HD
+                        ? "full hd" : "nativa")
                 + ", teto=" + Prefs.tetoGb(this) + " GB, " + Diag.batteryInfo(this));
         startForegroundWithNotification();
         acquireWakeLock();
@@ -230,15 +237,17 @@ public class RecordService extends Service {
         return START_NOT_STICKY;
     }
 
-    /** Proporção real do aparelho: lado curto mirando 1080 (Full HD),
-     *  lado longo acompanha a proporção da tela. Sempre par (H.264).
-     *  Ex.: A06 720x1600 vertical -> 1080x2400, não 1080x1920 (16:9). */
+    /** Proporção real do aparelho, sempre par (H.264).
+     *  Padrao v0.7: resolucao NATIVA da tela (A06: 720x1600), sem
+     *  upscale. Full HD opcional mira lado curto 1080 (A06 vira
+     *  1080x2400) com aviso de custo de fps em jogo. */
     private int[] dims(boolean land, double scale) {
         int shortNative = Math.min(deviceW, deviceH);
         int longNative = Math.max(deviceW, deviceH);
-        if (shortNative <= 0) { shortNative = 1080; longNative = 1920; }
+        if (shortNative <= 0) { shortNative = 720; longNative = 1600; }
         double aspect = (double) longNative / shortNative;
-        int shortSide = (int) Math.round(1080 * scale);
+        int alvo = Prefs.ladoCurtoAlvo(this, shortNative);
+        int shortSide = (int) Math.round(alvo * scale);
         int longSide = (int) Math.round(shortSide * aspect);
         if (longSide > 2560) { longSide = 2560; shortSide = (int) Math.round(longSide / aspect); }
         shortSide = Math.max(320, shortSide - (shortSide % 2));
@@ -258,10 +267,11 @@ public class RecordService extends Service {
         // Qualidade primeiro; se o encoder recusar tamanho/bitrate,
         // reduz mantendo a proporção do aparelho, nunca volta pra 16:9.
         double[] scales = {1.0, 0.833, 0.667};
-        int[] bitrates = {Prefs.BITRATE, 24_000_000, 16_000_000};
         Exception last = null;
         for (double scale : scales) {
             int[] d = dims(land, scale);
+            int targetBr = Prefs.bitratePara(Math.min(d[0], d[1]));
+            int[] bitrates = {targetBr, targetBr * 3 / 4, targetBr / 2};
             for (int br : bitrates) {
                 try {
                     recorder = new MediaRecorder();
@@ -289,8 +299,11 @@ public class RecordService extends Service {
                     currentDims = d[0] + "x" + d[1];
                     Diag.log("encoder: segmento " + segmentIndex + " gravando " + currentDims
                             + " (tela nativa " + deviceW + "x" + deviceH + "), bitrate="
-                            + (br / 1000000) + " Mbps, escala=" + scale + ", 30 fps");
-                    if (scale < 1.0 || br != Prefs.BITRATE) {
+                            + String.format(Locale.US, "%.1f", br / 1000000.0)
+                            + " Mbps, escala=" + scale + ", 30 fps, qualidade="
+                            + (Prefs.qualidade(this) == Prefs.QUALIDADE_FULL_HD
+                                    ? "full hd" : "nativa") + ")");
+                    if (scale < 1.0 || br != targetBr) {
                         status = "Gravando " + currentDims + " (reduzido pelo limite do aparelho), 30 fps.";
                     }
                     if (audioMode == Prefs.AUDIO_SISTEMA) {
@@ -559,49 +572,88 @@ public class RecordService extends Service {
     }
 
     /** Só apaga o temporário depois que o final valida e entra na galeria.
-     *  Progresso honesto: bytes juntados (áudio+vídeo) e bytes copiados
-     *  pra galeria sobre o total estimado do trabalho. */
+     *  Aceleracao v0.7: com som do sistema, o merge escreve DIRETO no
+     *  arquivo pendente da galeria (MediaStore), numa passada so.
+     *  Antes eram duas passadas de centenas de MB (juntar temporario
+     *  + copiar pra galeria); diagnostico 19/12 levou mais de 1 min.
+     *  Se o caminho direto falhar, volta pro merge em arquivo + copia,
+     *  sem perder a gravacao. Progresso honesto em bytes do trabalho. */
     private void publishSegments() {
+        long processStartMs = SystemClock.elapsedRealtime();
         try {
+            boolean directPossible = Build.VERSION.SDK_INT >= 29;
             processTotalBytes = 0;
             for (Seg seg : segments) {
                 boolean merge = seg.audio != null && !seg.audioSilent
                         && seg.audio.exists() && seg.audio.length() >= 1000;
-                processTotalBytes += seg.video.length(); // copia pra galeria
-                if (merge) processTotalBytes += seg.video.length() + seg.audio.length();
+                if (merge && directPossible) {
+                    processTotalBytes += seg.video.length() + seg.audio.length();
+                } else {
+                    processTotalBytes += seg.video.length(); // copia pra galeria
+                    if (merge) processTotalBytes += seg.video.length() + seg.audio.length();
+                }
             }
             processDoneBytes = 0;
             lastNotifiedPercent = -1;
+            processPercent = 0; processLabel = "";
             setProcessProgress(0, processTotalBytes, "Processando vídeo…");
+            Diag.log("processamento: inicio, trabalho estimado="
+                    + (processTotalBytes / 1048576) + " MB, diretoPraGaleria="
+                    + directPossible);
             List<String> saved = new ArrayList<>();
             for (int i = 0; i < segments.size(); i++) {
                 Seg seg = segments.get(i);
-                if (seg.audio != null) {
-                    if (seg.audioSilent || !seg.audio.exists() || seg.audio.length() < 1000) {
-                        if (seg.audioSilent && systemAudioError.isEmpty()) {
-                            systemAudioError = "O som do sistema veio mudo (o aplicativo pode bloquear a captura).";
-                        }
-                        try { seg.audio.delete(); } catch (Exception ignored) {}
-                    } else {
-                        File merged = new File(seg.video.getParentFile(),
-                                seg.video.getName().replace(".mp4", "_final.mp4"));
-                        long mergeWork = seg.video.length() + seg.audio.length();
-                        if (mergeAudioVideo(seg.video, seg.audio, seg.audioOffsetUs, merged)) {
-                            try { seg.video.delete(); seg.audio.delete(); } catch (Exception ignored) {}
-                            merged.renameTo(seg.video);
-                        } else {
-                            try { seg.audio.delete(); } catch (Exception ignored) {}
-                        }
-                        processDoneBytes += mergeWork;
-                        setProcessProgress(processDoneBytes, processTotalBytes,
-                                "Juntando áudio e vídeo…");
-                    }
-                    seg.audio = null;
-                }
-                File tmp = seg.video;
                 String name = segments.size() == 1
                         ? baseName + ".mp4"
                         : baseName + "_parte" + (i + 1) + ".mp4";
+                boolean merge = seg.audio != null && !seg.audioSilent
+                        && seg.audio.exists() && seg.audio.length() >= 1000;
+                if (seg.audio != null && !merge) {
+                    if (seg.audioSilent && systemAudioError.isEmpty()) {
+                        systemAudioError = "O som do sistema veio mudo (o aplicativo pode bloquear a captura).";
+                    }
+                    try { seg.audio.delete(); } catch (Exception ignored) {}
+                    seg.audio = null;
+                }
+                if (merge && directPossible) {
+                    long mergeWork = seg.video.length() + seg.audio.length();
+                    long t0 = SystemClock.elapsedRealtime();
+                    if (mergeDirectToGallery(seg, name)) {
+                        processDoneBytes += mergeWork;
+                        setProcessProgress(processDoneBytes, processTotalBytes,
+                                "Juntando áudio e vídeo…");
+                        saved.add(name);
+                        Diag.log("processamento: merge direto pra galeria ok em "
+                                + ((SystemClock.elapsedRealtime() - t0) / 1000)
+                                + "s, salvo " + name);
+                        try { seg.video.delete(); seg.audio.delete(); }
+                        catch (Exception ignored) {}
+                        seg.audio = null;
+                        continue;
+                    }
+                    Diag.log("processamento: merge direto falhou, voltando pro caminho em arquivo");
+                    // Total honesto: agora havera merge em arquivo + copia.
+                    processTotalBytes += seg.video.length();
+                }
+                if (merge) {
+                    File merged = new File(seg.video.getParentFile(),
+                            seg.video.getName().replace(".mp4", "_final.mp4"));
+                    long mergeWork = seg.video.length() + seg.audio.length();
+                    long t0 = SystemClock.elapsedRealtime();
+                    if (mergeAudioVideo(seg.video, seg.audio, seg.audioOffsetUs, merged)) {
+                        try { seg.video.delete(); seg.audio.delete(); } catch (Exception ignored) {}
+                        merged.renameTo(seg.video);
+                    } else {
+                        try { seg.audio.delete(); } catch (Exception ignored) {}
+                    }
+                    Diag.log("processamento: merge em arquivo levou "
+                            + ((SystemClock.elapsedRealtime() - t0) / 1000) + "s");
+                    processDoneBytes += mergeWork;
+                    setProcessProgress(processDoneBytes, processTotalBytes,
+                            "Juntando áudio e vídeo…");
+                    seg.audio = null;
+                }
+                File tmp = seg.video;
                 processLabel = "Validando vídeo…";
                 if (!isValidVideo(tmp)) {
                     Diag.log("processamento: segmento invalido mantido temporario: "
@@ -612,11 +664,14 @@ public class RecordService extends Service {
                     continue;
                 }
                 try {
+                    long t0 = SystemClock.elapsedRealtime();
                     publishToGallery(tmp, name);
                     saved.add(name);
-                    Diag.log("processamento: salvo na galeria " + name);
+                    Diag.log("processamento: salvo na galeria " + name + ", copia levou "
+                            + ((SystemClock.elapsedRealtime() - t0) / 1000) + "s");
                     if (!tmp.delete()) Log.w(TAG, "não apagou temporário " + tmp);
                 } catch (Exception e) {
+                    Diag.log("processamento: falha ao publicar " + name, e);
                     Log.e(TAG, "falha ao publicar " + name, e);
                 }
             }
@@ -635,7 +690,9 @@ public class RecordService extends Service {
                 status = "A gravação não gerou vídeo válido.";
             }
         } finally {
-            Diag.log("processamento: terminou, status=" + status);
+            Diag.log("processamento: terminou em "
+                    + ((SystemClock.elapsedRealtime() - processStartMs) / 1000)
+                    + "s, status=" + status);
             processing = false;
             processLabel = "";
             releaseWakeLock();
@@ -646,9 +703,83 @@ public class RecordService extends Service {
         }
     }
 
+    /** Merge direto no item pendente da galeria: uma passada so.
+     *  Valida a duracao no Uri antes de liberar o item; se falhar,
+     *  apaga o item e o chamador usa o caminho em arquivo. */
+    private boolean mergeDirectToGallery(Seg seg, String name) {
+        Uri uri = null;
+        ParcelFileDescriptor pfd = null;
+        try {
+            ContentValues v = new ContentValues();
+            v.put(MediaStore.Video.Media.DISPLAY_NAME, name);
+            v.put(MediaStore.Video.Media.MIME_TYPE, "video/mp4");
+            v.put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/Frogg");
+            v.put(MediaStore.Video.Media.IS_PENDING, 1);
+            uri = getContentResolver().insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, v);
+            if (uri == null) return false;
+            pfd = getContentResolver().openFileDescriptor(uri, "w");
+            if (pfd == null) throw new IllegalStateException("sem fd da galeria");
+            MediaMuxer muxer = new MediaMuxer(pfd.getFileDescriptor(),
+                    MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+            boolean ok;
+            try {
+                ok = mergeIntoMuxer(seg.video, seg.audio, seg.audioOffsetUs, muxer);
+            } finally {
+                try { muxer.release(); } catch (Exception ignored) {}
+            }
+            try { pfd.close(); } catch (Exception ignored) {}
+            pfd = null;
+            if (!ok || !isValidVideoUri(uri)) {
+                try { getContentResolver().delete(uri, null, null); } catch (Exception ignored) {}
+                return false;
+            }
+            ContentValues done = new ContentValues();
+            done.put(MediaStore.Video.Media.IS_PENDING, 0);
+            getContentResolver().update(uri, done, null, null);
+            return true;
+        } catch (Exception e) {
+            Diag.log("processamento: merge direto excecao", e);
+            if (uri != null) {
+                try { getContentResolver().delete(uri, null, null); } catch (Exception ignored) {}
+            }
+            return false;
+        } finally {
+            try { if (pfd != null) pfd.close(); } catch (Exception ignored) {}
+        }
+    }
+
+    private boolean isValidVideoUri(Uri uri) {
+        MediaMetadataRetriever r = new MediaMetadataRetriever();
+        try {
+            r.setDataSource(this, uri);
+            String dur = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
+            return dur != null && Long.parseLong(dur) > 0;
+        } catch (Exception e) {
+            return false;
+        } finally {
+            try { r.release(); } catch (Exception ignored) {}
+        }
+    }
+
     /** Junta vídeo (MediaRecorder) + áudio do sistema (AAC) num MP4 só. */
     private boolean mergeAudioVideo(File video, File audio, long audioOffsetUs, File out) {
-        MediaExtractor vex = null, aex = null; MediaMuxer muxer = null;
+        MediaMuxer muxer = null;
+        try {
+            muxer = new MediaMuxer(out.getAbsolutePath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+            boolean ok = mergeIntoMuxer(video, audio, audioOffsetUs, muxer);
+            return ok && out.exists() && out.length() > 10000;
+        } catch (Exception e) {
+            Log.e(TAG, "merge áudio/vídeo falhou", e);
+            try { out.delete(); } catch (Exception ignored) {}
+            return false;
+        } finally {
+            try { if (muxer != null) muxer.release(); } catch (Exception ignored) {}
+        }
+    }
+
+    private boolean mergeIntoMuxer(File video, File audio, long audioOffsetUs,
+                                   MediaMuxer muxer) {
+        MediaExtractor vex = null, aex = null;
         try {
             vex = new MediaExtractor(); vex.setDataSource(video.getAbsolutePath());
             aex = new MediaExtractor(); aex.setDataSource(audio.getAbsolutePath());
@@ -659,11 +790,10 @@ public class RecordService extends Service {
                 if (aex.getTrackFormat(i).getString(MediaFormat.KEY_MIME).startsWith("audio/")) aTrack = i;
             if (vTrack < 0 || aTrack < 0) return false;
             vex.selectTrack(vTrack); aex.selectTrack(aTrack);
-            muxer = new MediaMuxer(out.getAbsolutePath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
             int outV = muxer.addTrack(vex.getTrackFormat(vTrack));
             int outA = muxer.addTrack(aex.getTrackFormat(aTrack));
             muxer.start();
-            ByteBuffer buf = ByteBuffer.allocate(1024 * 1024);
+            ByteBuffer buf = ByteBuffer.allocate(4 * 1024 * 1024);
             MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
             boolean vDone = false, aDone = false;
             long lastA = -1;
@@ -701,15 +831,14 @@ public class RecordService extends Service {
                 }
             }
             muxer.stop();
-            return out.exists() && out.length() > 10000;
+            return true;
         } catch (Exception e) {
+            Diag.log("processamento: merge falhou", e);
             Log.e(TAG, "merge áudio/vídeo falhou", e);
-            try { out.delete(); } catch (Exception ignored) {}
             return false;
         } finally {
             try { if (vex != null) vex.release(); } catch (Exception ignored) {}
             try { if (aex != null) aex.release(); } catch (Exception ignored) {}
-            try { if (muxer != null) muxer.release(); } catch (Exception ignored) {}
         }
     }
 
@@ -755,7 +884,7 @@ public class RecordService extends Service {
     }
 
     private void copyWithProgress(InputStream in, OutputStream out, long total) throws Exception {
-        byte[] buf = new byte[64 * 1024];
+        byte[] buf = new byte[1024 * 1024];
         int n;
         long done = 0;
         long baseDone = processDoneBytes;

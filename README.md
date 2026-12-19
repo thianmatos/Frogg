@@ -1,6 +1,6 @@
 # Frogg
 
-Gravador de tela Android em Full HD 30 fps, feito pra rodar leve na hora da gravação.
+Gravador de tela Android em 30 fps na resolução nativa do celular (Full HD opcional), feito pra rodar leve na hora da gravação.
 
 By @thianmatos
 
@@ -12,7 +12,9 @@ O custo dele é armazenamento. Pra manter essa qualidade, ele usa espaço tempor
 
 ## O que ele faz
 
-- Grava na proporção real do celular (lado curto em Full HD), 30 fps, vertical ou horizontal conforme o celular estiver
+- Grava na resolução nativa e na proporção real do celular, 30 fps, vertical ou horizontal conforme o celular estiver
+- Qualidade Full HD opcional, com aviso: amplia além da tela, não cria detalhe novo e pode derrubar o fps em jogo
+- Processamento final em uma passada só: com som do sistema, junta áudio e vídeo direto na galeria, sem copiar o arquivo duas vezes
 - Reconhece a orientação e deixa você escolher: travar na orientação do início ou acompanhar a rotação
 - Cronômetro grande mostra o tempo da gravação e congela no tempo final
 - Teto temporário escolhido por você (5, 10, 15, 20 ou 30 GB) com o tempo estimado na tela
@@ -40,6 +42,8 @@ Sempre baixe o Frogg pela página oficial: https://github.com/thianmatos/Frogg/r
 Baixando uma versão de fora, você pode estar instalando uma cópia alterada. Se alguém te mandou o APK por fora, apague e baixe do oficial.
 
 ## Versões
+
+- v0.7: resolução nativa do celular como padrão (sem upscale, bitrate alto proporcional), Full HD opcional com aviso de custo de fps em jogo e processamento final acelerado em uma passada só direto pra galeria. Correção a partir do diagnóstico de campo: upscale 720x1600 para 1080x2400 a 32 Mbps derrubava o fps do jogo e o processamento levava mais de um minuto.
 
 - v0.6: botão Compartilhar diagnóstico (txt com tudo o que ocorre no app), mensagem de boas-vindas só na primeira abertura, acompanhar rotação não desliga mais o app e a gravação continua em segundo plano até a pessoa parar.
 

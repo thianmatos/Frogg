@@ -69,7 +69,7 @@ public class MainActivity extends Activity {
     private String pendingUpdateUrl = "";
     private boolean aguardandoPermissaoInstalar = false;
     private boolean checkingUpdate = false;
-    private LinearLayout tetoRow, orientRow, micRow, temaRow;
+    private LinearLayout tetoRow, qualidadeRow, orientRow, micRow, temaRow;
     private static boolean splashShown = false;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private boolean autoStartPending = false;
@@ -241,7 +241,7 @@ public class MainActivity extends Activity {
         timerView.setGravity(Gravity.CENTER);
         root.addView(timerView);
 
-        statusView = text("Pronto pra gravar na proporção do celular, 30 fps", 15, muted, false);
+        statusView = text("Pronto pra gravar na resolução nativa do celular, 30 fps", 15, muted, false);
         statusView.setGravity(Gravity.CENTER);
         statusView.setPadding(dp(8), dp(2), dp(8), dp(18));
         root.addView(statusView);
@@ -294,6 +294,16 @@ public class MainActivity extends Activity {
         freeView.setPadding(dp(4), 0, dp(4), dp(18));
         root.addView(freeView);
 
+        // Qualidade: nativa padrao, Full HD opcional com aviso.
+        root.addView(sectionLabel("Qualidade"));
+        qualidadeRow = chipRow();
+        root.addView(qualidadeRow);
+        TextView qualidadeHint = text("Nativa grava na resolução real da tela, qualidade máxima sem pesar no jogo. "
+                + "Full HD amplia a imagem além da tela: não cria detalhe novo e pode derrubar o fps em jogo.",
+                13, muted, false);
+        qualidadeHint.setPadding(dp(4), dp(8), dp(4), dp(18));
+        root.addView(qualidadeHint);
+
         // Orientação
         root.addView(sectionLabel("Orientação"));
         orientRow = chipRow();
@@ -328,7 +338,7 @@ public class MainActivity extends Activity {
         lastView.setPadding(dp(8), dp(22), dp(8), 0);
         root.addView(lastView);
 
-        TextView credit = text("Frogg v0.6 · By @thianmatos", 12, muted, false);
+        TextView credit = text("Frogg v0.7 · By @thianmatos", 12, muted, false);
         credit.setGravity(Gravity.CENTER);
         credit.setPadding(0, dp(10), 0, 0);
         root.addView(credit);
@@ -398,10 +408,28 @@ public class MainActivity extends Activity {
                 refreshChips();
             }));
         }
-        long min = Prefs.minutosEstimados(Prefs.tetoGb(this));
+        DisplayMetrics dm = new DisplayMetrics();
+        getWindowManager().getDefaultDisplay().getRealMetrics(dm);
+        int shortNative = Math.min(dm.widthPixels, dm.heightPixels);
+        int alvo = Prefs.ladoCurtoAlvo(this, shortNative);
+        int bitrate = Prefs.bitratePara(alvo);
+        long min = Prefs.minutosEstimados(Prefs.tetoGb(this), bitrate);
         estimateView.setText("Com teto de " + Prefs.tetoGb(this) + " GB: cerca de "
                 + (min >= 60 ? (min / 60) + " h " + (min % 60) + " min" : min + " min")
-                + " de vídeo na proporção do celular, 30 fps.");
+                + " de vídeo a 30 fps (lado curto " + alvo + ", cerca de "
+                + String.format(Locale.US, "%.0f", bitrate / 1000000.0) + " Mbps).");
+
+        qualidadeRow.removeAllViews();
+        qualidadeRow.addView(chip("Nativa do celular",
+                Prefs.qualidade(this) == Prefs.QUALIDADE_NATIVA, v -> {
+            Prefs.setQualidade(this, Prefs.QUALIDADE_NATIVA);
+            refreshChips();
+        }));
+        qualidadeRow.addView(chip("Full HD",
+                Prefs.qualidade(this) == Prefs.QUALIDADE_FULL_HD, v -> {
+            Prefs.setQualidade(this, Prefs.QUALIDADE_FULL_HD);
+            refreshChips();
+        }));
         freeView.setText("Espaço livre no aparelho: " + freeGb() + " GB.");
 
         orientRow.removeAllViews();
@@ -572,13 +600,13 @@ public class MainActivity extends Activity {
         title.setGravity(Gravity.CENTER);
         title.setPadding(0, dp(14), 0, dp(8));
         card.addView(title);
-        String body = "O Frogg grava sua tela em Full HD 30 fps rodando leve "
+        String body = "O Frogg grava sua tela na resolução nativa do celular, 30 fps, rodando leve "
                 + "na hora da gravação. O custo dele é armazenamento: ele usa "
                 + "espaço temporário pra manter a qualidade e apaga esse "
                 + "temporário depois que o vídeo final entra na galeria. "
                 + "Tenha uma memória generosa sobrando no celular antes de gravar.";
         TextView sub = text("", 15, muted, false);
-        sub.setText(boldParts(body, "Full HD 30 fps", "rodando leve",
+        sub.setText(boldParts(body, "resolução nativa do celular, 30 fps", "rodando leve",
                 "custo dele é armazenamento", "memória generosa sobrando"));
         sub.setGravity(Gravity.CENTER);
         sub.setLineSpacing(dp(3), 1f);

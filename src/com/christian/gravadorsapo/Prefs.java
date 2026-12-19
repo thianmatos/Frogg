@@ -4,7 +4,41 @@ import android.content.Context;
 import android.content.SharedPreferences;
 
 final class Prefs {
-    static final int BITRATE = 32_000_000; // 32 Mbps, hardware, qualidade alta
+    static final int BITRATE_FULL_HD = 32_000_000; // 32 Mbps, hardware, qualidade alta
+    // Compatibilidade com estimativas antigas; o bitrate real da
+    // gravacao vem de bitratePara(), proporcional a resolucao.
+    static final int BITRATE = BITRATE_FULL_HD;
+
+    /** Qualidade: 0 = nativa do celular (padrao), 1 = Full HD.
+     *  Diagnostico 19/12/2026: upscale 720x1600 -> 1080x2400 a
+     *  32 Mbps derrubou o fps do jogo (16-45 contra 53-59 do
+     *  concorrente) sem criar detalhe real. Nativa mantem a mesma
+     *  qualidade por pixel com muito menos peso. */
+    static final int QUALIDADE_NATIVA = 0, QUALIDADE_FULL_HD = 1;
+    static int qualidade(Context c) {
+        return sp(c).getInt("qualidade", QUALIDADE_NATIVA);
+    }
+    static void setQualidade(Context c, int v) {
+        sp(c).edit().putInt("qualidade", v).apply();
+        Diag.init(c); Diag.log("ajuste: qualidade = "
+                + (v == QUALIDADE_FULL_HD ? "full hd (upscale, pode custar fps em jogo)"
+                                          : "nativa do celular"));
+    }
+
+    /** Lado curto alvo: nativa usa a tela real; Full HD mira 1080. */
+    static int ladoCurtoAlvo(Context c, int shortNative) {
+        if (qualidade(c) == QUALIDADE_FULL_HD) return 1080;
+        return shortNative > 0 ? shortNative : 720;
+    }
+
+    /** Bitrate alto proporcional aos pixels: mesma qualidade por
+     *  pixel do Full HD a 32 Mbps. A06 nativo 720x1600 -> ~14 Mbps,
+     *  contra 32 Mbps do upscale. */
+    static int bitratePara(int shortSide) {
+        double ratio = (double) shortSide / 1080.0;
+        int br = (int) Math.round(BITRATE_FULL_HD * ratio * ratio);
+        return Math.max(6_000_000, Math.min(BITRATE_FULL_HD, br));
+    }
 
     private Prefs() {}
 
@@ -52,9 +86,12 @@ final class Prefs {
     static String ultimoArquivo(Context c) { return sp(c).getString("ultimo", ""); }
     static void setUltimoArquivo(Context c, String v) { sp(c).edit().putString("ultimo", v).apply(); }
 
-    /** minutos estimados para o teto no bitrate atual */
-    static long minutosEstimados(int tetoGb) {
+    /** minutos estimados para o teto num bitrate dado */
+    static long minutosEstimados(int tetoGb, int bitrate) {
         long bytes = (long) tetoGb * 1_000_000_000L;
-        return bytes * 8 / BITRATE / 60;
+        return bytes * 8 / Math.max(1, bitrate) / 60;
+    }
+    static long minutosEstimados(int tetoGb) {
+        return minutosEstimados(tetoGb, BITRATE);
     }
 }
