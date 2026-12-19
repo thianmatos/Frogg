@@ -77,7 +77,7 @@ public class MainActivity extends Activity {
     private final Runnable tick = new Runnable() {
         @Override public void run() {
             refreshState();
-            handler.postDelayed(this, 250);
+            handler.postDelayed(this, 500); // UI leve; em segundo plano o tick para no onPause
         }
     };
 
@@ -241,7 +241,7 @@ public class MainActivity extends Activity {
         timerView.setGravity(Gravity.CENTER);
         root.addView(timerView);
 
-        statusView = text("Pronto pra gravar na resolução nativa do celular, 30 fps", 15, muted, false);
+        statusView = text("Pronto pra gravar", 15, muted, false);
         statusView.setGravity(Gravity.CENTER);
         statusView.setPadding(dp(8), dp(2), dp(8), dp(18));
         root.addView(statusView);
@@ -297,8 +297,11 @@ public class MainActivity extends Activity {
         // Qualidade: nativa padrao, Full HD opcional com aviso.
         root.addView(sectionLabel("Qualidade"));
         qualidadeRow = chipRow();
+        qualidadeRow.setOrientation(LinearLayout.VERTICAL);
         root.addView(qualidadeRow);
-        TextView qualidadeHint = text("Nativa grava na resolução real da tela, qualidade máxima sem pesar no jogo. "
+        TextView qualidadeHint = text("Nativa grava na resolução real da tela a 30 fps, qualidade máxima sem pesar no jogo. "
+                + "Jogo fluido grava nativa a 60 fps pra jogo rápido. "
+                + "FPS máximo reduz a resolução pra poupar o fps do jogo ao máximo. "
                 + "Full HD amplia a imagem além da tela: não cria detalhe novo e pode derrubar o fps em jogo.",
                 13, muted, false);
         qualidadeHint.setPadding(dp(4), dp(8), dp(4), dp(18));
@@ -338,7 +341,7 @@ public class MainActivity extends Activity {
         lastView.setPadding(dp(8), dp(22), dp(8), 0);
         root.addView(lastView);
 
-        TextView credit = text("Frogg v0.7 · By @thianmatos", 12, muted, false);
+        TextView credit = text("Frogg v0.8 · By @thianmatos", 12, muted, false);
         credit.setGravity(Gravity.CENTER);
         credit.setPadding(0, dp(10), 0, 0);
         root.addView(credit);
@@ -412,24 +415,31 @@ public class MainActivity extends Activity {
         getWindowManager().getDefaultDisplay().getRealMetrics(dm);
         int shortNative = Math.min(dm.widthPixels, dm.heightPixels);
         int alvo = Prefs.ladoCurtoAlvo(this, shortNative);
-        int bitrate = Prefs.bitratePara(alvo);
+        int bitrate = Prefs.bitratePreset(this, shortNative);
         long min = Prefs.minutosEstimados(Prefs.tetoGb(this), bitrate);
         estimateView.setText("Com teto de " + Prefs.tetoGb(this) + " GB: cerca de "
                 + (min >= 60 ? (min / 60) + " h " + (min % 60) + " min" : min + " min")
-                + " de vídeo a 30 fps (lado curto " + alvo + ", cerca de "
+                + " de vídeo a " + Prefs.fpsPara(this) + " fps (lado curto " + alvo + ", cerca de "
                 + String.format(Locale.US, "%.0f", bitrate / 1000000.0) + " Mbps).");
 
         qualidadeRow.removeAllViews();
-        qualidadeRow.addView(chip("Nativa do celular",
-                Prefs.qualidade(this) == Prefs.QUALIDADE_NATIVA, v -> {
-            Prefs.setQualidade(this, Prefs.QUALIDADE_NATIVA);
-            refreshChips();
-        }));
-        qualidadeRow.addView(chip("Full HD",
-                Prefs.qualidade(this) == Prefs.QUALIDADE_FULL_HD, v -> {
-            Prefs.setQualidade(this, Prefs.QUALIDADE_FULL_HD);
-            refreshChips();
-        }));
+        String[] qualidades = {"Nativa do celular · 30 fps", "Jogo fluido · 60 fps",
+                "FPS máximo · resolução reduzida", "Full HD · pode custar fps"};
+        int[] qvals = {Prefs.QUALIDADE_NATIVA, Prefs.QUALIDADE_JOGO_FLUIDO,
+                Prefs.QUALIDADE_FPS_MAXIMO, Prefs.QUALIDADE_FULL_HD};
+        for (int i = 0; i < qualidades.length; i++) {
+            final int q = qvals[i];
+            TextView c = chip(qualidades[i], Prefs.qualidade(this) == q, v -> {
+                Prefs.setQualidade(this, q);
+                refreshChips();
+            });
+            LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT);
+            cp.setMargins(dp(3), dp(3), dp(3), dp(3));
+            c.setLayoutParams(cp);
+            qualidadeRow.addView(c);
+        }
         freeView.setText("Espaço livre no aparelho: " + freeGb() + " GB.");
 
         orientRow.removeAllViews();

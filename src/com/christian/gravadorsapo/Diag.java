@@ -156,10 +156,10 @@ final class Diag {
         sb.append(batteryInfo(c)).append("\n");
         sb.append("\nAjustes atuais:\n");
         sb.append("- teto temporario: ").append(Prefs.tetoGb(c)).append(" GB\n");
-        sb.append("- qualidade: ").append(Prefs.qualidade(c) == Prefs.QUALIDADE_FULL_HD
-                ? "full hd (lado curto 1080, upscale, pode custar fps em jogo)"
-                : "nativa do celular (padrao, sem upscale)").append("\n");
-        sb.append("- gravacao: 30 fps, bitrate alto proporcional a resolucao (nativa A06 720x1600 cerca de 14 Mbps; full hd 32 Mbps)\n");
+        sb.append("- qualidade: ").append(Prefs.nomeQualidade(Prefs.qualidade(c))).append("\n");
+        sb.append("- gravacao: ").append(Prefs.fpsPara(c))
+          .append(" fps, bitrate alto proporcional (nativa A06 720x1600 cerca de 14 Mbps a 30 fps, 18 Mbps a 60; fps maximo 540x1200 cerca de 8; full hd 32)\n");
+        sb.append("- encoder: MediaCodec com limite de quadros ao encoder, sem B-frames, keyframe 3s, prioridade realtime; MediaRecorder so como fallback\n");
         sb.append("- orientacao: ").append(Prefs.travarOrientacao(c)
                 ? "travar no inicio" : "acompanhar rotacao").append("\n");
         int am2 = Prefs.audioMode(c);

@@ -35,6 +35,7 @@ import android.os.SystemClock;
 import android.provider.MediaStore;
 import android.util.Log;
 import android.view.OrientationEventListener;
+import android.view.Surface;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -49,8 +50,10 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Gravação de tela 30 fps na resolução nativa do celular (padrão) ou
- * Full HD opcional, codificação por hardware em bitrate alto proporcional.
+ * Gravacao de tela na resolucao nativa (padrao 30 fps), jogo fluido
+ * 60 fps, fps maximo reduzido ou Full HD opcional. Caminho principal
+ * MediaCodec Surface com limite de quadros ao encoder e ajustes de
+ * tempo real; MediaRecorder fica como fallback se o encoder recusar.
  * O arquivo temporário só some depois que o vídeo final é validado e salvo
  * na galeria (Movies/Frogg). Teto em GB para automaticamente.
  */
@@ -90,6 +93,17 @@ public class RecordService extends Service {
     private MediaProjection projection;
     private VirtualDisplay virtualDisplay;
     private MediaRecorder recorder;
+    // Caminho MediaCodec (v0.8): controle real do encoder.
+    private MediaCodec videoCodec;
+    private Surface codecSurface;
+    private MediaMuxer videoMuxer;
+    private Thread drainThread;
+    private volatile boolean codecEos = false;
+    private volatile long framesEncoded = 0;
+    private volatile long framesDroppedEst = 0;
+    private volatile long lastFramePtsUs = -1;
+    private int currentFps = 30;
+    private String encoderPath = "";
     private static class Seg {
         File video; File audio; long audioOffsetUs = 0; boolean audioSilent = true;
         Seg(File v) { video = v; }
@@ -137,6 +151,10 @@ public class RecordService extends Service {
                 Diag.log("gravacao: t=" + ((now - startElapsed) / 1000) + "s, arquivo="
                         + String.format(Locale.US, "%.1f", total / 1048576.0) + " MB, escrita="
                         + String.format(Locale.US, "%.2f", mbps) + " MB/s, dims=" + currentDims
+                        + ", caminho=" + encoderPath + ", quadros=" + framesEncoded
+                        + ", fpsReal~" + String.format(Locale.US, "%.1f",
+                                framesEncoded * 1000.0 / Math.max(1, now - startElapsed))
+                        + ", descartesEst=" + framesDroppedEst
                         + ", " + Diag.batteryInfo(RecordService.this));
                 lastStatsMs = now; lastStatsBytes = total;
             }
@@ -187,8 +205,7 @@ public class RecordService extends Service {
         Diag.log("gravacao: pedido de inicio, tela nativa=" + deviceW + "x" + deviceH
                 + ", horizontal=" + landscape + ", acompanharRotacao=" + followRotation
                 + ", audio=" + audioMode + " (0 sistema, 1 microfone, 2 nenhum)"
-                + ", qualidade=" + (Prefs.qualidade(this) == Prefs.QUALIDADE_FULL_HD
-                        ? "full hd" : "nativa")
+                + ", qualidade=" + Prefs.nomeQualidade(Prefs.qualidade(this))
                 + ", teto=" + Prefs.tetoGb(this) + " GB, " + Diag.batteryInfo(this));
         startForegroundWithNotification();
         acquireWakeLock();
@@ -215,7 +232,7 @@ public class RecordService extends Service {
             stopping = false;
             finalMillis = 0;
             startElapsed = SystemClock.elapsedRealtime();
-            status = "Gravando " + currentDims + " na proporção do celular, 30 fps"
+            status = "Gravando " + currentDims + " na proporção do celular, " + currentFps + " fps"
                     + (landscape ? " (horizontal)" : " (vertical)") + "."
                     + (systemAudioError.isEmpty() ? "" : " " + systemAudioError);
             lastStatsMs = startElapsed; lastStatsBytes = 0; statsCounter = 0;
@@ -263,70 +280,241 @@ public class RecordService extends Service {
         Seg seg = new Seg(out);
         segments.add(seg);
         systemAudioError = "";
+        currentFps = Prefs.fpsPara(this);
+        int shortNative = Math.min(deviceW, deviceH);
 
         // Qualidade primeiro; se o encoder recusar tamanho/bitrate,
-        // reduz mantendo a proporção do aparelho, nunca volta pra 16:9.
+        // reduz mantendo a proporcao do aparelho, nunca volta pra 16:9.
         double[] scales = {1.0, 0.833, 0.667};
         Exception last = null;
         for (double scale : scales) {
             int[] d = dims(land, scale);
-            int targetBr = Prefs.bitratePara(Math.min(d[0], d[1]));
+            int targetBr = scale == 1.0
+                    ? Prefs.bitratePreset(this, shortNative)
+                    : Prefs.bitratePara(Math.min(d[0], d[1]));
+            if (currentFps == 60 && scale != 1.0)
+                targetBr = Math.min(40_000_000, Math.round(targetBr * 1.3f));
             int[] bitrates = {targetBr, targetBr * 3 / 4, targetBr / 2};
             for (int br : bitrates) {
+                // 1) MediaCodec: KEY_MAX_FPS_TO_ENCODER limita os
+                // quadros entregues ao encoder (jogo a 60 nao faz o
+                // encoder processar 60 pra descartar depois), sem
+                // B-frames, keyframe a cada 3 s, prioridade realtime.
                 try {
-                    recorder = new MediaRecorder();
-                    if (audioMode == Prefs.AUDIO_MIC)
-                        recorder.setAudioSource(MediaRecorder.AudioSource.MIC);
-                    recorder.setVideoSource(MediaRecorder.VideoSource.SURFACE);
-                    recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
-                    recorder.setOutputFile(out.getAbsolutePath());
-                    recorder.setVideoSize(d[0], d[1]);
-                    recorder.setVideoEncoder(MediaRecorder.VideoEncoder.H264);
-                    recorder.setVideoEncodingBitRate(br);
-                    recorder.setVideoFrameRate(30);
-                    if (audioMode == Prefs.AUDIO_MIC) {
-                        recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
-                        recorder.setAudioEncodingBitRate(128_000);
-                        recorder.setAudioSamplingRate(44100);
-                    }
-                    recorder.prepare();
-                    virtualDisplay = projection.createVirtualDisplay(
-                            "Frogg", d[0], d[1], densityDpi,
-                            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                            recorder.getSurface(), null, null);
-                    long videoStartMs = SystemClock.elapsedRealtime();
-                    recorder.start();
-                    currentDims = d[0] + "x" + d[1];
-                    Diag.log("encoder: segmento " + segmentIndex + " gravando " + currentDims
-                            + " (tela nativa " + deviceW + "x" + deviceH + "), bitrate="
-                            + String.format(Locale.US, "%.1f", br / 1000000.0)
-                            + " Mbps, escala=" + scale + ", 30 fps, qualidade="
-                            + (Prefs.qualidade(this) == Prefs.QUALIDADE_FULL_HD
-                                    ? "full hd" : "nativa") + ")");
-                    if (scale < 1.0 || br != targetBr) {
-                        status = "Gravando " + currentDims + " (reduzido pelo limite do aparelho), 30 fps.";
-                    }
-                    if (audioMode == Prefs.AUDIO_SISTEMA) {
-                        startSystemAudio(seg, dir, videoStartMs);
-                    }
+                    startSegmentCodec(seg, dir, out, d, br, scale);
                     return;
                 } catch (Exception e) {
                     last = e;
-                    Diag.log("encoder: tentativa recusada " + d[0] + "x" + d[1]
+                    Diag.log("encoder: MediaCodec recusado " + d[0] + "x" + d[1]
+                            + " a " + (br / 1000000) + " Mbps/" + currentFps
+                            + " fps, tentando MediaRecorder", e);
+                    stopSystemAudio(seg);
+                    releaseCodecPath();
+                    try { out.delete(); } catch (Exception ignored) {}
+                }
+                // 2) Fallback MediaRecorder (caminho provado ate v0.7).
+                try {
+                    startSegmentRecorder(seg, dir, out, d, br, scale);
+                    return;
+                } catch (Exception e) {
+                    last = e;
+                    Diag.log("encoder: MediaRecorder recusado " + d[0] + "x" + d[1]
                             + " a " + (br / 1000000) + " Mbps", e);
                     stopSystemAudio(seg);
                     releaseRecorderAndDisplay();
+                    try { out.delete(); } catch (Exception ignored) {}
                 }
             }
         }
         throw last != null ? last : new IllegalStateException("encoder indisponível");
     }
 
+    private void startSegmentCodec(Seg seg, File dir, File out, int[] d,
+                                   int br, double scale) throws Exception {
+        // Tenta formato ajustado; se o encoder do aparelho recusar
+        // alguma chave, tenta formato basico antes de desistir.
+        Exception last = null;
+        for (int tuned = 1; tuned >= 0; tuned--) {
+            try {
+                MediaFormat fmt = MediaFormat.createVideoFormat(
+                        MediaFormat.MIMETYPE_VIDEO_AVC, d[0], d[1]);
+                fmt.setInteger(MediaFormat.KEY_COLOR_FORMAT,
+                        MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
+                fmt.setInteger(MediaFormat.KEY_BIT_RATE, br);
+                fmt.setInteger(MediaFormat.KEY_FRAME_RATE, currentFps);
+                fmt.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 3);
+                if (tuned == 1) {
+                    // Limite real de quadros ao encoder.
+                    fmt.setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, (float) currentFps);
+                    fmt.setInteger(MediaFormat.KEY_PRIORITY, 0); // realtime
+                    fmt.setInteger(MediaFormat.KEY_OPERATING_RATE, currentFps);
+                    if (Build.VERSION.SDK_INT >= 29)
+                        fmt.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0);
+                    if (Build.VERSION.SDK_INT >= 30)
+                        fmt.setInteger(MediaFormat.KEY_LATENCY, 1);
+                    fmt.setInteger(MediaFormat.KEY_BITRATE_MODE,
+                            MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR);
+                }
+                videoCodec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
+                String codecName = videoCodec.getName();
+                videoCodec.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+                codecSurface = videoCodec.createInputSurface();
+                videoMuxer = new MediaMuxer(out.getAbsolutePath(),
+                        MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+                virtualDisplay = projection.createVirtualDisplay(
+                        "Frogg", d[0], d[1], densityDpi,
+                        DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                        codecSurface, null, null);
+                if (virtualDisplay == null)
+                    throw new IllegalStateException("VirtualDisplay nulo");
+                framesEncoded = 0; framesDroppedEst = 0; lastFramePtsUs = -1;
+                codecEos = false;
+                videoCodec.start();
+                startDrainThread();
+                long videoStartMs = SystemClock.elapsedRealtime();
+                currentDims = d[0] + "x" + d[1];
+                encoderPath = "MediaCodec " + codecName + (tuned == 1 ? " ajustado" : " basico");
+                Diag.log("encoder: segmento " + segmentIndex + " gravando " + currentDims
+                        + " (tela nativa " + deviceW + "x" + deviceH + "), bitrate="
+                        + String.format(Locale.US, "%.1f", br / 1000000.0)
+                        + " Mbps, escala=" + scale + ", " + currentFps + " fps, qualidade="
+                        + Prefs.nomeQualidade(Prefs.qualidade(this))
+                        + ", caminho=" + encoderPath
+                        + ", maxFpsEncoder=" + currentFps
+                        + ", semBFrames=" + (tuned == 1)
+                        + ", keyframe=3s");
+                if (scale < 1.0) {
+                    status = "Gravando " + currentDims
+                            + " (reduzido pelo limite do aparelho), " + currentFps + " fps.";
+                }
+                if (audioMode != Prefs.AUDIO_NENHUM) {
+                    startAudioCapture(seg, dir, videoStartMs);
+                }
+                return;
+            } catch (Exception e) {
+                last = e;
+                Diag.log("encoder: formato MediaCodec " + (tuned == 1 ? "ajustado" : "basico")
+                        + " recusado", e);
+                releaseCodecPath();
+                try { out.delete(); } catch (Exception ignored) {}
+            }
+        }
+        throw last != null ? last : new IllegalStateException("MediaCodec indisponível");
+    }
+
+    private void startDrainThread() {
+        drainThread = new Thread(() -> {
+            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+            int track = -1;
+            boolean muxStarted = false;
+            long frameIntervalUs = 1_000_000L / Math.max(1, currentFps);
+            try {
+                while (!codecEos) {
+                    int idx = videoCodec.dequeueOutputBuffer(info, 10000);
+                    if (idx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        track = videoMuxer.addTrack(videoCodec.getOutputFormat());
+                        videoMuxer.start();
+                        muxStarted = true;
+                        continue;
+                    }
+                    if (idx < 0) continue;
+                    boolean eos = (info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
+                    if (muxStarted && info.size > 0
+                            && (info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
+                        ByteBuffer buf = videoCodec.getOutputBuffer(idx);
+                        buf.position(info.offset);
+                        buf.limit(info.offset + info.size);
+                        videoMuxer.writeSampleData(track, buf, info);
+                        framesEncoded++;
+                        if (lastFramePtsUs >= 0) {
+                            long gap = info.presentationTimeUs - lastFramePtsUs;
+                            if (gap > frameIntervalUs * 3 / 2) {
+                                framesDroppedEst += Math.max(0,
+                                        Math.round((double) gap / frameIntervalUs) - 1);
+                            }
+                        }
+                        lastFramePtsUs = info.presentationTimeUs;
+                    }
+                    videoCodec.releaseOutputBuffer(idx, false);
+                    if (eos) break;
+                }
+                if (muxStarted) {
+                    try { videoMuxer.stop(); } catch (Exception ignored) {}
+                }
+                Diag.log("encoder: drain terminou, quadros=" + framesEncoded
+                        + ", descartesEst=" + framesDroppedEst);
+            } catch (Exception e) {
+                Diag.log("encoder: drain falhou", e);
+                Log.e(TAG, "drain MediaCodec falhou", e);
+            }
+        }, "frogg-video-drain");
+        drainThread.start();
+    }
+
+    private void releaseCodecPath() {
+        try { if (virtualDisplay != null) virtualDisplay.release(); } catch (Exception ignored) {}
+        virtualDisplay = null;
+        Thread dt = drainThread;
+        drainThread = null;
+        if (videoCodec != null) {
+            try { videoCodec.signalEndOfInputStream(); } catch (Exception ignored) {}
+        }
+        if (dt != null) {
+            try { dt.join(5000); } catch (InterruptedException ignored) {}
+        }
+        codecEos = true;
+        try { if (videoCodec != null) { videoCodec.stop(); videoCodec.release(); } }
+        catch (Exception ignored) {}
+        videoCodec = null;
+        try { if (videoMuxer != null) videoMuxer.release(); } catch (Exception ignored) {}
+        videoMuxer = null;
+        try { if (codecSurface != null) codecSurface.release(); } catch (Exception ignored) {}
+        codecSurface = null;
+    }
+
+    private void startSegmentRecorder(Seg seg, File dir, File out, int[] d,
+                                      int br, double scale) throws Exception {
+        recorder = new MediaRecorder();
+        if (audioMode == Prefs.AUDIO_MIC)
+            recorder.setAudioSource(MediaRecorder.AudioSource.MIC);
+        recorder.setVideoSource(MediaRecorder.VideoSource.SURFACE);
+        recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
+        recorder.setOutputFile(out.getAbsolutePath());
+        recorder.setVideoSize(d[0], d[1]);
+        recorder.setVideoEncoder(MediaRecorder.VideoEncoder.H264);
+        recorder.setVideoEncodingBitRate(br);
+        recorder.setVideoFrameRate(currentFps);
+        if (audioMode == Prefs.AUDIO_MIC) {
+            recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
+            recorder.setAudioEncodingBitRate(128_000);
+            recorder.setAudioSamplingRate(44100);
+        }
+        recorder.prepare();
+        virtualDisplay = projection.createVirtualDisplay(
+                "Frogg", d[0], d[1], densityDpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                recorder.getSurface(), null, null);
+        long videoStartMs = SystemClock.elapsedRealtime();
+        recorder.start();
+        currentDims = d[0] + "x" + d[1];
+        encoderPath = "MediaRecorder (fallback)";
+        framesEncoded = 0; framesDroppedEst = 0;
+        Diag.log("encoder: segmento " + segmentIndex + " gravando " + currentDims
+                + " (tela nativa " + deviceW + "x" + deviceH + "), bitrate="
+                + String.format(Locale.US, "%.1f", br / 1000000.0)
+                + " Mbps, escala=" + scale + ", " + currentFps + " fps, qualidade="
+                + Prefs.nomeQualidade(Prefs.qualidade(this))
+                + ", caminho=" + encoderPath);
+        if (audioMode == Prefs.AUDIO_SISTEMA) {
+            startAudioCapture(seg, dir, videoStartMs);
+        }
+    }
+
     /** Som do sistema: AudioPlaybackCapture (Android 10+) em paralelo,
      *  AAC temporário juntado ao vídeo ao salvar. App que bloqueia a
      *  captura sai mudo: detectamos silêncio total e avisamos honesto. */
-    private void startSystemAudio(final Seg seg, File dir, final long videoStartMs) {
-        if (Build.VERSION.SDK_INT < 29) {
+    private void startAudioCapture(final Seg seg, File dir, final long videoStartMs) {
+        if (audioMode == Prefs.AUDIO_SISTEMA && Build.VERSION.SDK_INT < 29) {
             systemAudioError = "Som do sistema precisa de Android 10 ou mais novo; gravando sem áudio.";
             return;
         }
@@ -338,12 +526,14 @@ public class RecordService extends Service {
         systemAudioThread = new Thread(() -> {
             AudioRecord ar = null; MediaCodec codec = null; MediaMuxer muxer = null;
             try {
-                AudioPlaybackCaptureConfiguration cfg =
-                        new AudioPlaybackCaptureConfiguration.Builder(projection)
-                                .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
-                                .addMatchingUsage(AudioAttributes.USAGE_GAME)
-                                .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
-                                .build();
+                AudioPlaybackCaptureConfiguration cfg = null;
+                if (audioMode == Prefs.AUDIO_SISTEMA) {
+                    cfg = new AudioPlaybackCaptureConfiguration.Builder(projection)
+                            .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
+                            .addMatchingUsage(AudioAttributes.USAGE_GAME)
+                            .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
+                            .build();
+                }
                 AudioFormat fmt = new AudioFormat.Builder()
                         .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                         .setSampleRate(44100)
@@ -351,11 +541,12 @@ public class RecordService extends Service {
                         .build();
                 int minBuf = AudioRecord.getMinBufferSize(44100,
                         AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_16BIT);
-                ar = new AudioRecord.Builder()
+                AudioRecord.Builder arb = new AudioRecord.Builder()
                         .setAudioFormat(fmt)
-                        .setBufferSizeInBytes(Math.max(minBuf * 2, 65536))
-                        .setAudioPlaybackCaptureConfig(cfg)
-                        .build();
+                        .setBufferSizeInBytes(Math.max(minBuf * 4, 131072));
+                if (cfg != null) arb.setAudioPlaybackCaptureConfig(cfg);
+                else arb.setAudioSource(MediaRecorder.AudioSource.MIC);
+                ar = arb.build();
                 if (ar.getState() != AudioRecord.STATE_INITIALIZED)
                     throw new IllegalStateException("captura de áudio não inicializou");
                 systemAudioRecord = ar;
@@ -377,7 +568,7 @@ public class RecordService extends Service {
                 seg.audioOffsetUs = Math.max(0,
                         (systemAudioFirstSampleMs - videoStartMs) * 1000L);
 
-                byte[] pcm = new byte[8192];
+                byte[] pcm = new byte[32768];
                 long samples = 0;
                 MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
                 boolean eosSent = false, done = false;
@@ -385,20 +576,25 @@ public class RecordService extends Service {
                     if (systemAudioRunning) {
                         int n = ar.read(pcm, 0, pcm.length);
                         if (n > 0) {
-                            for (int i = 0; i + 1 < n; i += 2) {
+                            // Varredura amostrada (1 em 16) so pra
+                            // detectar silencio: nao pesa no jogo.
+                            for (int i = 0; i + 1 < n; i += 32) {
                                 int v = (pcm[i] & 0xff) | (pcm[i + 1] << 8);
                                 int a = Math.abs(v);
                                 if (a > systemAudioMaxAmp) systemAudioMaxAmp = a;
                             }
-                            int inIdx = codec.dequeueInputBuffer(10000);
-                            if (inIdx >= 0) {
+                            int off = 0;
+                            while (off < n) {
+                                int inIdx = codec.dequeueInputBuffer(10000);
+                                if (inIdx < 0) break;
                                 ByteBuffer in = codec.getInputBuffer(inIdx);
                                 in.clear();
-                                int chunk = Math.min(n, in.remaining());
-                                in.put(pcm, 0, chunk);
+                                int chunk = Math.min(n - off, in.remaining());
+                                in.put(pcm, off, chunk);
                                 long ptsUs = samples * 1_000_000L / 44100 / 2;
                                 codec.queueInputBuffer(inIdx, 0, chunk, ptsUs, 0);
                                 samples += chunk / 2;
+                                off += chunk;
                             }
                         }
                     } else if (!eosSent) {
@@ -431,13 +627,15 @@ public class RecordService extends Service {
                     }
                 }
                 seg.audioSilent = systemAudioMaxAmp == 0;
-                Diag.log("audio sistema: terminou, amplitude maxima=" + systemAudioMaxAmp
+                Diag.log("audio " + (audioMode == Prefs.AUDIO_MIC ? "microfone" : "sistema") + ": terminou, amplitude maxima=" + systemAudioMaxAmp
                         + ", mudo=" + seg.audioSilent + ", deslocamento=" + seg.audioOffsetUs + " us");
                 try { if (muxStarted) muxer.stop(); } catch (Exception ignored) {}
             } catch (Exception e) {
-                Diag.log("audio sistema: falhou", e);
+                Diag.log("audio captura: falhou", e);
                 Log.e(TAG, "som do sistema falhou", e);
-                systemAudioError = "Não consegui capturar o som do sistema; o vídeo foi gravado sem esse áudio.";
+                systemAudioError = audioMode == Prefs.AUDIO_MIC
+                        ? "Não consegui capturar o microfone; o vídeo foi gravado sem esse áudio."
+                        : "Não consegui capturar o som do sistema; o vídeo foi gravado sem esse áudio.";
                 seg.audioSilent = true;
             } finally {
                 try { if (ar != null) { ar.stop(); ar.release(); } } catch (Exception ignored) {}
@@ -512,8 +710,12 @@ public class RecordService extends Service {
     }
 
     private void stopRecorderOnly() {
-        try { if (recorder != null) recorder.stop(); } catch (Exception ignored) {}
-        releaseRecorderAndDisplay();
+        if (videoCodec != null) {
+            releaseCodecPath();
+        } else {
+            try { if (recorder != null) recorder.stop(); } catch (Exception ignored) {}
+            releaseRecorderAndDisplay();
+        }
         if (!segments.isEmpty()) stopSystemAudio(segments.get(segments.size() - 1));
     }
 
@@ -610,7 +812,9 @@ public class RecordService extends Service {
                         && seg.audio.exists() && seg.audio.length() >= 1000;
                 if (seg.audio != null && !merge) {
                     if (seg.audioSilent && systemAudioError.isEmpty()) {
-                        systemAudioError = "O som do sistema veio mudo (o aplicativo pode bloquear a captura).";
+                        systemAudioError = audioMode == Prefs.AUDIO_MIC
+                                ? "O microfone veio mudo."
+                                : "O som do sistema veio mudo (o aplicativo pode bloquear a captura).";
                     }
                     try { seg.audio.delete(); } catch (Exception ignored) {}
                     seg.audio = null;
@@ -942,7 +1146,7 @@ public class RecordService extends Service {
         }
         return b.setSmallIcon(R.drawable.ic_tile)
                 .setContentTitle("Frogg gravando")
-                .setContentText("Na proporção do celular, 30 fps. Toque para abrir ou parar.")
+                .setContentText("Na proporção do celular, " + currentFps + " fps. Toque para abrir ou parar.")
                 .setContentIntent(openPi)
                 .addAction(0, "Parar", stopPi)
                 .setOngoing(true)

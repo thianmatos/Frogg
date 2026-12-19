@@ -1,6 +1,6 @@
 # Frogg
 
-Gravador de tela Android em 30 fps na resolução nativa do celular (Full HD opcional), feito pra rodar leve na hora da gravação.
+Gravador de tela Android na resolução nativa do celular, feito pra rodar leve na hora da gravação e poupar o fps do jogo.
 
 By @thianmatos
 
@@ -12,8 +12,9 @@ O custo dele é armazenamento. Pra manter essa qualidade, ele usa espaço tempor
 
 ## O que ele faz
 
-- Grava na resolução nativa e na proporção real do celular, 30 fps, vertical ou horizontal conforme o celular estiver
-- Qualidade Full HD opcional, com aviso: amplia além da tela, não cria detalhe novo e pode derrubar o fps em jogo
+- Grava na resolução nativa e na proporção real do celular, vertical ou horizontal conforme o celular estiver
+- Qualidade em 4 modos: Nativa 30 fps (padrão), Jogo fluido nativa 60 fps, FPS máximo com resolução reduzida a 75% e Full HD opcional com aviso de custo de fps
+- Encoder com limite real de quadros entregues, sem B-frames, keyframe a cada 3 segundos e prioridade de tempo real, pra não processar quadro a mais e derrubar o jogo
 - Processamento final em uma passada só: com som do sistema, junta áudio e vídeo direto na galeria, sem copiar o arquivo duas vezes
 - Reconhece a orientação e deixa você escolher: travar na orientação do início ou acompanhar a rotação
 - Cronômetro grande mostra o tempo da gravação e congela no tempo final
@@ -42,6 +43,8 @@ Sempre baixe o Frogg pela página oficial: https://github.com/thianmatos/Frogg/r
 Baixando uma versão de fora, você pode estar instalando uma cópia alterada. Se alguém te mandou o APK por fora, apague e baixe do oficial.
 
 ## Versões
+
+- v0.8: melhorias pra poupar o fps do jogo. Novo caminho MediaCodec com limite de quadros entregues ao encoder, sem B-frames, keyframe a cada 3 segundos e prioridade de tempo real, com MediaRecorder só como fallback. Novos modos Jogo fluido (nativa, 60 fps) e FPS máximo (resolução reduzida a 75%, no A06 540x1200). Áudio com buffers maiores e varredura de silêncio amostrada. Diagnóstico agora registra caminho do encoder, quadros, fps real e descartes estimados.
 
 - v0.7: resolução nativa do celular como padrão (sem upscale, bitrate alto proporcional), Full HD opcional com aviso de custo de fps em jogo e processamento final acelerado em uma passada só direto pra galeria. Correção a partir do diagnóstico de campo: upscale 720x1600 para 1080x2400 a 32 Mbps derrubava o fps do jogo e o processamento levava mais de um minuto.
 

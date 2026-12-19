@@ -15,20 +15,41 @@ final class Prefs {
      *  concorrente) sem criar detalhe real. Nativa mantem a mesma
      *  qualidade por pixel com muito menos peso. */
     static final int QUALIDADE_NATIVA = 0, QUALIDADE_FULL_HD = 1;
+    static final int QUALIDADE_JOGO_FLUIDO = 2, QUALIDADE_FPS_MAXIMO = 3;
     static int qualidade(Context c) {
         return sp(c).getInt("qualidade", QUALIDADE_NATIVA);
     }
     static void setQualidade(Context c, int v) {
         sp(c).edit().putInt("qualidade", v).apply();
-        Diag.init(c); Diag.log("ajuste: qualidade = "
-                + (v == QUALIDADE_FULL_HD ? "full hd (upscale, pode custar fps em jogo)"
-                                          : "nativa do celular"));
+        Diag.init(c); Diag.log("ajuste: qualidade = " + nomeQualidade(v));
     }
 
-    /** Lado curto alvo: nativa usa a tela real; Full HD mira 1080. */
+    static String nomeQualidade(int v) {
+        if (v == QUALIDADE_FULL_HD) return "full hd (upscale, pode custar fps em jogo)";
+        if (v == QUALIDADE_JOGO_FLUIDO) return "jogo fluido (nativa, 60 fps)";
+        if (v == QUALIDADE_FPS_MAXIMO) return "fps maximo (75% da nativa, 30 fps)";
+        return "nativa do celular (30 fps)";
+    }
+    static int fpsPara(Context c) {
+        return qualidade(c) == QUALIDADE_JOGO_FLUIDO ? 60 : 30;
+    }
+    /** Lado curto alvo por preset. FPS maximo: 75% do nativo
+     *  (A06 720 -> 540, ou seja 540x1200, 56% dos pixels). */
     static int ladoCurtoAlvo(Context c, int shortNative) {
+        int sn = shortNative > 0 ? shortNative : 720;
         if (qualidade(c) == QUALIDADE_FULL_HD) return 1080;
-        return shortNative > 0 ? shortNative : 720;
+        if (qualidade(c) == QUALIDADE_FPS_MAXIMO)
+            return Math.max(320, Math.round(sn * 0.75f));
+        return sn;
+    }
+    /** Bitrate do preset: proporcional aos pixels; jogo fluido
+     *  ganha 30% pelo dobro de quadros (A06: ~18 Mbps a 60 fps). */
+    static int bitratePreset(Context c, int shortNative) {
+        int alvo = ladoCurtoAlvo(c, shortNative);
+        int br = bitratePara(alvo);
+        if (qualidade(c) == QUALIDADE_JOGO_FLUIDO)
+            br = Math.min(40_000_000, Math.round(br * 1.3f));
+        return br;
     }
 
     /** Bitrate alto proporcional aos pixels: mesma qualidade por
