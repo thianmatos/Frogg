@@ -1,0 +1,949 @@
+package com.christian.gravadorsapo;
+
+import android.Manifest;
+import android.app.Dialog;
+import android.content.SharedPreferences;
+import android.graphics.drawable.ColorDrawable;
+import android.net.Uri;
+import android.provider.Settings;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
+import android.text.style.StyleSpan;
+import android.view.Window;
+import android.widget.ProgressBar;
+import android.widget.Toast;
+import android.app.Activity;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.res.Configuration;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.media.projection.MediaProjectionManager;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.StatFs;
+import android.os.SystemClock;
+import android.util.DisplayMetrics;
+import android.view.Gravity;
+import android.view.View;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.Locale;
+
+/**
+ * Tela principal: mascote sapo (claro/escuro segue o tema), cronômetro grande
+ * do tempo de gravação, botão Gravar/Parar e ajustes (teto em GB com tempo
+ * estimado, orientação, microfone).
+ */
+public class MainActivity extends Activity {
+    private static final int REQ_CAPTURE = 10;
+    private static final int REQ_PERMS = 11;
+    private static final int[] TETOS = {5, 10, 15, 20, 30};
+
+    private boolean dark;
+    private int bg, fg, muted, cardBg, chipSelBg, chipSelFg;
+    private TextView timerView, statusView, estimateView, freeView, lastView;
+    private TextView recordButton;
+    private TextView updateButton;
+    private File pendingUpdateFile;
+    private String pendingUpdateUrl = "";
+    private boolean aguardandoPermissaoInstalar = false;
+    private boolean checkingUpdate = false;
+    private LinearLayout tetoRow, orientRow, micRow, temaRow;
+    private static boolean splashShown = false;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private boolean autoStartPending = false;
+
+    private final Runnable tick = new Runnable() {
+        @Override public void run() {
+            refreshState();
+            handler.postDelayed(this, 250);
+        }
+    };
+
+    @Override protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        if (getIntent() != null && getIntent().getBooleanExtra("autostart", false)) {
+            autoStartPending = true;
+        }
+        applyTheme();
+        setContentView(buildUi());
+        UpdateCheckReceiver.agendar(this);
+        maybeSilentUpdateCheck();
+        if (!splashShown && !autoStartPending) {
+            splashShown = true;
+            showSplash();
+        }
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        handler.post(tick);
+        refreshUpdateButton();
+        // So relanca o instalador se acabou de voltar da tela de
+        // permissao. Sem esta guarda, voltar do instalador
+        // relancava em loop (licao do NV-CAT, campo 17/12/2026).
+        if (aguardandoPermissaoInstalar) {
+            aguardandoPermissaoInstalar = false;
+            if (canInstallPackages() && pendingDownloadedApk() != null)
+                launchUpdateInstaller();
+        }
+        if (autoStartPending && !RecordService.recording) {
+            autoStartPending = false;
+            handler.postDelayed(this::onRecordPressed, 400);
+        }
+    }
+
+    @Override protected void onPause() {
+        handler.removeCallbacks(tick);
+        super.onPause();
+    }
+
+    private void applyTheme() {
+        int tema = Prefs.tema(this);
+        if (tema == 1) dark = false;
+        else if (tema == 2) dark = true;
+        else dark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+                == Configuration.UI_MODE_NIGHT_YES;
+        bg = dark ? Color.BLACK : Color.WHITE;
+        fg = dark ? Color.WHITE : Color.BLACK;
+        muted = dark ? Color.rgb(170, 170, 170) : Color.rgb(100, 100, 100);
+        cardBg = dark ? Color.rgb(28, 28, 28) : Color.rgb(242, 242, 242);
+        chipSelBg = dark ? Color.WHITE : Color.BLACK;
+        chipSelFg = dark ? Color.BLACK : Color.WHITE;
+    }
+
+    /** Abertura: mascote surge e o nome Frogg (PNG na fonte dele) entra embaixo. */
+    private void showSplash() {
+        final FrameLayout frame = new FrameLayout(this);
+        frame.setBackgroundColor(bg);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setGravity(Gravity.CENTER);
+        frame.addView(col, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+        ImageView mascot = new ImageView(this);
+        mascot.setImageResource(dark ? R.drawable.mascote_escuro : R.drawable.mascote_claro);
+        mascot.setAdjustViewBounds(true);
+        LinearLayout.LayoutParams mp = new LinearLayout.LayoutParams(dp(200), dp(200));
+        mp.gravity = Gravity.CENTER_HORIZONTAL;
+        col.addView(mascot, mp);
+
+        ImageView nome = new ImageView(this);
+        nome.setImageResource(dark ? R.drawable.nome_escuro : R.drawable.nome_claro);
+        nome.setAdjustViewBounds(true);
+        LinearLayout.LayoutParams np = new LinearLayout.LayoutParams(dp(230), LinearLayout.LayoutParams.WRAP_CONTENT);
+        np.gravity = Gravity.CENTER_HORIZONTAL;
+        np.setMargins(0, dp(6), 0, 0);
+        col.addView(nome, np);
+
+        TextView credit = text("By @thianmatos", 13, muted, false);
+        credit.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        cp.gravity = Gravity.CENTER_HORIZONTAL;
+        cp.setMargins(0, dp(10), 0, 0);
+        col.addView(credit, cp);
+
+        mascot.setAlpha(0f); mascot.setScaleX(0.82f); mascot.setScaleY(0.82f);
+        mascot.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(550).start();
+        nome.setAlpha(0f); nome.setTranslationY(dp(18));
+        nome.animate().alpha(1f).translationY(0f).setStartDelay(280).setDuration(500).start();
+        credit.setAlpha(0f);
+        credit.animate().alpha(1f).setStartDelay(560).setDuration(450).start();
+
+        final View main = getWindow().getDecorView().findViewById(android.R.id.content);
+        // Troca o conteúdo pela abertura e volta pra tela principal depois.
+        final View content = ((FrameLayout) main).getChildAt(0);
+        setContentView(frame);
+        handler.postDelayed(() -> {
+            frame.animate().alpha(0f).setDuration(350).withEndAction(() -> {
+                setContentView(content);
+                refreshChips();
+                refreshState();
+                showWelcome();
+            }).start();
+        }, 1650);
+    }
+
+    private int dp(int v) {
+        return Math.round(v * getResources().getDisplayMetrics().density);
+    }
+
+    private GradientDrawable rounded(int color, int radiusDp) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(color);
+        g.setCornerRadius(dp(radiusDp));
+        return g;
+    }
+
+    private TextView text(String s, int sp, int color, boolean bold) {
+        TextView t = new TextView(this);
+        t.setText(s);
+        t.setTextSize(sp);
+        t.setTextColor(color);
+        if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
+        return t;
+    }
+
+    private View buildUi() {
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(bg);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setGravity(Gravity.CENTER_HORIZONTAL);
+        root.setPadding(dp(24), dp(28), dp(24), dp(28));
+        scroll.addView(root);
+
+        ImageView mascot = new ImageView(this);
+        mascot.setImageResource(dark ? R.drawable.mascote_escuro : R.drawable.mascote_claro);
+        mascot.setAdjustViewBounds(true);
+        LinearLayout.LayoutParams mp = new LinearLayout.LayoutParams(dp(210), dp(210));
+        root.addView(mascot, mp);
+
+        timerView = text("00:00", 64, fg, true);
+        timerView.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
+        timerView.setGravity(Gravity.CENTER);
+        root.addView(timerView);
+
+        statusView = text("Pronto pra gravar em Full HD 30 fps", 15, muted, false);
+        statusView.setGravity(Gravity.CENTER);
+        statusView.setPadding(dp(8), dp(2), dp(8), dp(18));
+        root.addView(statusView);
+
+        recordButton = text("Gravar", 19, chipSelFg, true);
+        recordButton.setGravity(Gravity.CENTER);
+        recordButton.setBackground(rounded(chipSelBg, 32));
+        recordButton.setPadding(dp(24), dp(16), dp(24), dp(16));
+        LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        bp.setMargins(dp(16), 0, dp(16), dp(24));
+        recordButton.setOnClickListener(v -> onRecordPressed());
+        root.addView(recordButton, bp);
+
+        // Teto em GB
+        root.addView(sectionLabel("Teto temporário"));
+        tetoRow = chipRow();
+        root.addView(tetoRow);
+        estimateView = text("", 14, muted, false);
+        estimateView.setPadding(dp(4), dp(8), dp(4), dp(2));
+        root.addView(estimateView);
+        freeView = text("", 14, muted, false);
+        freeView.setPadding(dp(4), 0, dp(4), dp(18));
+        root.addView(freeView);
+
+        // Orientação
+        root.addView(sectionLabel("Orientação"));
+        orientRow = chipRow();
+        root.addView(orientRow);
+        TextView orientHint = text("Travar mantém a orientação do início. Acompanhar fecha a parte atual e abre outra ao girar.",
+                13, muted, false);
+        orientHint.setPadding(dp(4), dp(8), dp(4), dp(18));
+        root.addView(orientHint);
+
+        // Tema
+        root.addView(sectionLabel("Tema"));
+        temaRow = chipRow();
+        root.addView(temaRow);
+        TextView temaHint = text("Sistema segue o modo do celular. Claro e Escuro forçam o visual do Frogg.",
+                13, muted, false);
+        temaHint.setPadding(dp(4), dp(8), dp(4), dp(18));
+        root.addView(temaHint);
+
+        // Microfone
+        root.addView(sectionLabel("Áudio"));
+        micRow = chipRow();
+        root.addView(micRow);
+
+        lastView = text("", 13, muted, false);
+        lastView.setGravity(Gravity.CENTER);
+        lastView.setPadding(dp(8), dp(22), dp(8), 0);
+        root.addView(lastView);
+
+        TextView credit = text("Frogg v0.3 · By @thianmatos", 12, muted, false);
+        credit.setGravity(Gravity.CENTER);
+        credit.setPadding(0, dp(10), 0, 0);
+        root.addView(credit);
+
+        updateButton = text("Buscar atualizações", 16, fg, true);
+        updateButton.setGravity(Gravity.CENTER);
+        updateButton.setBackground(rounded(cardBg, 28));
+        updateButton.setPadding(dp(24), dp(15), dp(24), dp(15));
+        LinearLayout.LayoutParams up = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        up.setMargins(dp(16), dp(18), dp(16), 0);
+        updateButton.setOnClickListener(v -> onUpdateButtonPressed());
+        root.addView(updateButton, up);
+        refreshUpdateButton();
+
+        refreshChips();
+        return scroll;
+    }
+
+    private TextView sectionLabel(String s) {
+        TextView t = text(s, 15, fg, true);
+        t.setPadding(dp(4), 0, dp(4), dp(8));
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        t.setLayoutParams(p);
+        return t;
+    }
+
+    private LinearLayout chipRow() {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setLayoutParams(new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        return row;
+    }
+
+    private TextView chip(String label, boolean selected, View.OnClickListener click) {
+        TextView c = text(label, 14, selected ? chipSelFg : fg, selected);
+        c.setGravity(Gravity.CENTER);
+        c.setBackground(rounded(selected ? chipSelBg : cardBg, 20));
+        c.setPadding(dp(10), dp(10), dp(10), dp(10));
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        p.setMargins(dp(3), 0, dp(3), 0);
+        c.setLayoutParams(p);
+        c.setOnClickListener(click);
+        return c;
+    }
+
+    private void refreshChips() {
+        tetoRow.removeAllViews();
+        for (int gb : TETOS) {
+            tetoRow.addView(chip(gb + " GB", Prefs.tetoGb(this) == gb, v -> {
+                Prefs.setTetoGb(this, gb);
+                refreshChips();
+            }));
+        }
+        long min = Prefs.minutosEstimados(Prefs.tetoGb(this));
+        estimateView.setText("Com teto de " + Prefs.tetoGb(this) + " GB: cerca de "
+                + (min >= 60 ? (min / 60) + " h " + (min % 60) + " min" : min + " min")
+                + " de vídeo Full HD 30 fps.");
+        freeView.setText("Espaço livre no aparelho: " + freeGb() + " GB.");
+
+        orientRow.removeAllViews();
+        orientRow.addView(chip("Travar no início", Prefs.travarOrientacao(this), v -> {
+            Prefs.setTravarOrientacao(this, true);
+            refreshChips();
+        }));
+        orientRow.addView(chip("Acompanhar rotação", !Prefs.travarOrientacao(this), v -> {
+            Prefs.setTravarOrientacao(this, false);
+            refreshChips();
+        }));
+
+        temaRow.removeAllViews();
+        String[] temas = {"Sistema", "Claro", "Escuro"};
+        for (int i = 0; i < temas.length; i++) {
+            final int v = i;
+            temaRow.addView(chip(temas[i], Prefs.tema(this) == v, view -> {
+                if (Prefs.tema(this) == v) return;
+                Prefs.setTema(this, v);
+                applyTheme();
+                setContentView(buildUi());
+                refreshState();
+            }));
+        }
+
+        micRow.removeAllViews();
+        micRow.addView(chip("Microfone ligado", Prefs.microfone(this), v -> {
+            Prefs.setMicrofone(this, true);
+            refreshChips();
+        }));
+        micRow.addView(chip("Sem microfone", !Prefs.microfone(this), v -> {
+            Prefs.setMicrofone(this, false);
+            refreshChips();
+        }));
+    }
+
+    private long freeGb() {
+        try {
+            StatFs fs = new StatFs(new File(getFilesDir().getAbsolutePath()).getPath());
+            return fs.getAvailableBytes() / 1_000_000_000L;
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    private void refreshState() {
+        if (timerView == null) return;
+        if (RecordService.recording) {
+            long ms = SystemClock.elapsedRealtime() - RecordService.startElapsed;
+            timerView.setText(formatTime(ms));
+            recordButton.setText("Parar");
+            statusView.setText("● " + RecordService.status);
+        } else {
+            timerView.setText(formatTime(RecordService.finalMillis));
+            recordButton.setText("Gravar");
+            if (RecordService.status != null && !RecordService.status.isEmpty()) {
+                statusView.setText(RecordService.status);
+            }
+        }
+        String last = Prefs.ultimoArquivo(this);
+        lastView.setText(last.isEmpty() ? "" : "Última gravação: " + last + " (galeria, Movies/Frogg)");
+    }
+
+    static String formatTime(long ms) {
+        long s = ms / 1000;
+        if (s >= 3600) {
+            return String.format(Locale.US, "%02d:%02d:%02d", s / 3600, (s % 3600) / 60, s % 60);
+        }
+        return String.format(Locale.US, "%02d:%02d", s / 60, s % 60);
+    }
+
+
+    // ---------- Janelas no estilo das referencias ----------
+    // Cartao arredondado preto com sapo branco no escuro;
+    // no claro inverte: cartao branco, sapo preto, texto preto.
+    private LinearLayout dialogCard(Dialog dialog) {
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        FrameLayout outer = new FrameLayout(this);
+        outer.setPadding(dp(24), dp(24), dp(24), dp(24));
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setGravity(Gravity.CENTER_HORIZONTAL);
+        card.setBackground(rounded(dark ? Color.rgb(18, 18, 18) : Color.WHITE, 32));
+        card.setPadding(dp(28), dp(28), dp(28), dp(28));
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                Math.min(dp(460), getResources().getDisplayMetrics().widthPixels - dp(48)),
+                FrameLayout.LayoutParams.WRAP_CONTENT);
+        lp.gravity = Gravity.CENTER;
+        outer.addView(card, lp);
+        dialog.setContentView(outer);
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().setBackgroundDrawable(
+                    new ColorDrawable(Color.TRANSPARENT));
+            dialog.getWindow().setLayout(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT);
+        }
+        return card;
+    }
+
+    private void addDialogFrog(LinearLayout card) {
+        ImageView frog = new ImageView(this);
+        frog.setImageResource(dark ? R.drawable.mascote_escuro
+                : R.drawable.mascote_claro);
+        frog.setAdjustViewBounds(true);
+        LinearLayout.LayoutParams fp = new LinearLayout.LayoutParams(dp(130), dp(130));
+        fp.gravity = Gravity.CENTER_HORIZONTAL;
+        card.addView(frog, fp);
+    }
+
+    private TextView pill(String label, boolean primary) {
+        int bgc = primary ? (dark ? Color.WHITE : Color.BLACK)
+                : (dark ? Color.rgb(45, 45, 45) : Color.rgb(238, 238, 238));
+        int fgc = primary ? (dark ? Color.BLACK : Color.WHITE) : fg;
+        TextView b = text(label, 16, fgc, true);
+        b.setGravity(Gravity.CENTER);
+        b.setBackground(rounded(bgc, 30));
+        b.setPadding(dp(20), dp(14), dp(20), dp(14));
+        return b;
+    }
+
+    private CharSequence boldParts(String full, String... parts) {
+        SpannableStringBuilder sb = new SpannableStringBuilder(full);
+        for (String part : parts) {
+            int i = full.indexOf(part);
+            if (i >= 0) sb.setSpan(new StyleSpan(Typeface.BOLD),
+                    i, i + part.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        return sb;
+    }
+
+    /** Mensagem depois da abertura: proposta e custo em armazenamento. */
+    private void showWelcome() {
+        if (isFinishing() || RecordService.recording) return;
+        final Dialog dialog = new Dialog(this);
+        LinearLayout card = dialogCard(dialog);
+        addDialogFrog(card);
+        TextView title = text("Bem-vindo ao Frogg", 26, fg, true);
+        title.setGravity(Gravity.CENTER);
+        title.setPadding(0, dp(14), 0, dp(8));
+        card.addView(title);
+        String body = "O Frogg grava sua tela em Full HD 30 fps rodando leve "
+                + "na hora da gravação. O custo dele é armazenamento: ele usa "
+                + "espaço temporário pra manter a qualidade e apaga esse "
+                + "temporário depois que o vídeo final entra na galeria. "
+                + "Tenha uma memória generosa sobrando no celular antes de gravar.";
+        TextView sub = text("", 15, muted, false);
+        sub.setText(boldParts(body, "Full HD 30 fps", "rodando leve",
+                "custo dele é armazenamento", "memória generosa sobrando"));
+        sub.setGravity(Gravity.CENTER);
+        sub.setLineSpacing(dp(3), 1f);
+        card.addView(sub);
+        TextView ok = pill("Entendi", true);
+        LinearLayout.LayoutParams op = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        op.setMargins(0, dp(22), 0, 0);
+        ok.setOnClickListener(v -> dialog.dismiss());
+        card.addView(ok, op);
+        dialog.show();
+    }
+
+    // ---------- Atualizacao dentro do app (licoes do NV-CAT) ----------
+    private SharedPreferences prefs() { return Prefs.sp(this); }
+    private String appVersion() { return UpdateCheckReceiver.versao(this); }
+
+    private void maybeSilentUpdateCheck() {
+        long last = prefs().getLong("update_last_check", 0);
+        pendingDownloadedApk();
+        if (System.currentTimeMillis() - last < 24L * 3600 * 1000) return;
+        checkForUpdate(false);
+    }
+
+    private String versionFromApkName(String name) {
+        if (name == null) return "";
+        Matcher m = Pattern.compile("(?i)\\.v(\\d+\\.\\d+(?:\\.\\d+)?)\\.apk$")
+                .matcher(name);
+        if (m.find()) return m.group(1);
+        m = Pattern.compile("(?i)v(\\d+\\.\\d+(?:\\.\\d+)?)").matcher(name);
+        return m.find() ? m.group(1) : "";
+    }
+
+    private boolean apkCompativel(File f) {
+        java.util.zip.ZipFile zip = null;
+        try {
+            zip = new java.util.zip.ZipFile(f);
+            java.util.Enumeration<? extends java.util.zip.ZipEntry> en = zip.entries();
+            boolean temLib = false;
+            while (en.hasMoreElements()) {
+                String n = en.nextElement().getName();
+                if (!n.startsWith("lib/") || !n.endsWith(".so")) continue;
+                temLib = true;
+                String abi = n.substring(4, n.indexOf('/', 4));
+                for (String sup : Build.SUPPORTED_ABIS)
+                    if (sup.equals(abi)) return true;
+            }
+            return !temLib;
+        } catch (Exception e) {
+            return false;
+        } finally {
+            try { if (zip != null) zip.close(); } catch (Exception ignored) {}
+        }
+    }
+
+    private void clearPending() {
+        prefs().edit().remove("update_pending_version")
+                .remove("update_pending_name")
+                .remove("update_pending_url").apply();
+        pendingUpdateFile = null;
+    }
+
+    private void clearCachedUpdate() {
+        prefs().edit().remove("update_avail_version")
+                .remove("update_avail_size").remove("update_avail_body")
+                .remove("update_avail_url").remove("update_avail_name").apply();
+    }
+
+    /** APK ja baixado e ainda nao instalado, ou null. Versao real
+     *  vem do nome do arquivo, nunca do cache (licao NV-CAT). */
+    private File pendingDownloadedApk() {
+        String name = prefs().getString("update_pending_name", "");
+        File dir = new File(getCacheDir(), "updates");
+        File f = name.isEmpty() ? null : new File(dir, name);
+        if (f == null || !f.exists() || f.length() == 0) {
+            File[] files = dir.listFiles();
+            if (files != null) for (File x : files) {
+                if (x.getName().toLowerCase(Locale.US).endsWith(".apk")
+                        && x.length() > 0) { f = x; name = x.getName(); break; }
+            }
+            if (f == null || !f.exists()) return null;
+        }
+        String ver = versionFromApkName(name);
+        if (!apkCompativel(f) || ver.isEmpty()
+                || UpdateCheckReceiver.compareVersions(ver, appVersion()) <= 0) {
+            try { f.delete(); } catch (Exception ignored) {}
+            clearPending();
+            return null;
+        }
+        prefs().edit().putString("update_pending_version", ver)
+                .putString("update_pending_name", name).apply();
+        pendingUpdateFile = f;
+        pendingUpdateUrl = prefs().getString("update_pending_url", "");
+        return f;
+    }
+
+    private void refreshUpdateButton() {
+        if (updateButton == null) return;
+        updateButton.setText(pendingDownloadedApk() != null
+                ? "Instalar atualização" : "Buscar atualizações");
+    }
+
+    private void onUpdateButtonPressed() {
+        if (pendingDownloadedApk() != null) {
+            if (canInstallPackages()) launchUpdateInstaller();
+            else requestInstallPermission();
+            return;
+        }
+        String ver = prefs().getString("update_avail_version", "");
+        String url = prefs().getString("update_avail_url", "");
+        if (!ver.isEmpty() && !url.isEmpty()
+                && UpdateCheckReceiver.compareVersions(ver, appVersion()) > 0) {
+            showUpdateDialog(ver, prefs().getLong("update_avail_size", 0),
+                    prefs().getString("update_avail_body", ""), url,
+                    prefs().getString("update_avail_name", ""));
+            return;
+        }
+        clearCachedUpdate();
+        checkForUpdate(true);
+    }
+
+    private void checkForUpdate(final boolean manual) {
+        if (checkingUpdate) return;
+        checkingUpdate = true;
+        if (manual && statusView != null)
+            statusView.setText("Buscando atualização no GitHub…");
+        new Thread(() -> {
+            String bestVer = "", bestUrl = null, bestName = "", body = "";
+            long bestSize = 0;
+            boolean ok = false;
+            try {
+                HttpURLConnection c = (HttpURLConnection)
+                        new URL(UpdateCheckReceiver.REPO_API).openConnection();
+                c.setConnectTimeout(10000);
+                c.setReadTimeout(10000);
+                c.setRequestProperty("Accept", "application/vnd.github+json");
+                c.setRequestProperty("User-Agent", "Frogg/" + appVersion() + " (Android)");
+                if (c.getResponseCode() == 200) {
+                    BufferedReader r = new BufferedReader(
+                            new InputStreamReader(c.getInputStream(), "UTF-8"));
+                    StringBuilder sb = new StringBuilder();
+                    String linha;
+                    while ((linha = r.readLine()) != null) sb.append(linha);
+                    r.close();
+                    org.json.JSONObject j = new org.json.JSONObject(sb.toString());
+                    body = j.optString("body", "");
+                    org.json.JSONArray assets = j.optJSONArray("assets");
+                    if (assets != null) {
+                        for (int i = 0; i < assets.length(); i++) {
+                            org.json.JSONObject a = assets.optJSONObject(i);
+                            if (a == null) continue;
+                            String name = a.optString("name", "");
+                            String lower = name.toLowerCase(Locale.US);
+                            if (!lower.endsWith(".apk") || lower.contains("teste"))
+                                continue;
+                            Matcher mm = Pattern.compile(
+                                    "(?i)\\.v(\\d+\\.\\d+(?:\\.\\d+)?)\\.apk$")
+                                    .matcher(name);
+                            if (!mm.find()) continue;
+                            String ver = mm.group(1);
+                            if (bestVer.isEmpty() || UpdateCheckReceiver
+                                    .compareVersions(ver, bestVer) > 0) {
+                                bestVer = ver;
+                                bestUrl = a.optString("browser_download_url", null);
+                                bestName = name;
+                                bestSize = a.optLong("size", 0);
+                            }
+                        }
+                    }
+                    ok = true;
+                }
+            } catch (Exception ignored) {}
+            final String fVer = bestVer, fUrl = bestUrl, fName = bestName, fBody = body;
+            final long fSize = bestSize;
+            final boolean fOk = ok;
+            handler.post(() -> {
+                checkingUpdate = false;
+                if (!fOk) {
+                    if (manual && statusView != null)
+                        statusView.setText("Não deu pra buscar agora. Confira a internet e tente de novo.");
+                    return;
+                }
+                prefs().edit().putLong("update_last_check",
+                        System.currentTimeMillis()).apply();
+                if (!fVer.isEmpty() && fUrl != null && !fUrl.isEmpty()
+                        && UpdateCheckReceiver.compareVersions(fVer, appVersion()) > 0) {
+                    prefs().edit()
+                            .putString("update_avail_version", fVer)
+                            .putLong("update_avail_size", fSize)
+                            .putString("update_avail_body", fBody)
+                            .putString("update_avail_url", fUrl)
+                            .putString("update_avail_name", fName)
+                            .apply();
+                    if (manual) showUpdateDialog(fVer, fSize, fBody, fUrl, fName);
+                    else if (statusView != null && !RecordService.recording)
+                        statusView.setText("Atualização v" + fVer + " disponível no botão abaixo.");
+                } else {
+                    clearCachedUpdate();
+                    if (manual && statusView != null)
+                        statusView.setText("Você já está na versão mais recente (v" + appVersion() + ").");
+                }
+                refreshUpdateButton();
+            });
+        }, "frogg-update-check").start();
+    }
+
+    private String formatSize(long bytes) {
+        if (bytes <= 0) return "";
+        if (bytes < 1024 * 1024)
+            return Math.max(1, Math.round(bytes / 1024f)) + " KB";
+        float mb = bytes / (1024f * 1024f);
+        if (mb < 10) return String.format(Locale.US, "%.1f MB", mb);
+        return Math.round(mb) + " MB";
+    }
+
+    /** Janela da referencia: Atualizacao disponivel, pilula da
+     *  versao, Atualizar depois / Atualizar agora. */
+    private void showUpdateDialog(final String ver, long size, String body,
+                                  final String url, final String assetName) {
+        if (isFinishing()) return;
+        final Dialog dialog = new Dialog(this);
+        LinearLayout card = dialogCard(dialog);
+        addDialogFrog(card);
+        TextView title = text("Atualização disponível", 25, fg, true);
+        title.setGravity(Gravity.CENTER);
+        title.setPadding(0, dp(14), 0, dp(12));
+        card.addView(title);
+        TextView pillVer = pill("Frogg v" + ver, false);
+        pillVer.setTextSize(14);
+        LinearLayout.LayoutParams pv = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        pv.gravity = Gravity.CENTER_HORIZONTAL;
+        card.addView(pillVer, pv);
+        TextView sub = text("Nova versão pronta para instalar"
+                + (size > 0 ? " · " + formatSize(size) : ""), 15, muted, false);
+        sub.setGravity(Gravity.CENTER);
+        sub.setPadding(dp(6), dp(14), dp(6), 0);
+        card.addView(sub);
+        String notes = body == null ? "" : body.trim();
+        if (!notes.isEmpty()) {
+            if (notes.length() > 600) notes = notes.substring(0, 600) + "…";
+            TextView n = text(notes, 13, muted, false);
+            n.setPadding(dp(4), dp(12), dp(4), 0);
+            ScrollView ns = new ScrollView(this);
+            ns.addView(n);
+            LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, dp(120));
+            card.addView(ns, nlp);
+        }
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        TextView later = pill("Atualizar depois", false);
+        TextView now = pill("Atualizar agora", true);
+        LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        lp1.setMargins(0, 0, dp(6), 0);
+        LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        lp2.setMargins(dp(6), 0, 0, 0);
+        row.addView(later, lp1);
+        row.addView(now, lp2);
+        LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        rp.setMargins(0, dp(22), 0, 0);
+        card.addView(row, rp);
+        later.setOnClickListener(v -> dialog.dismiss());
+        now.setOnClickListener(v -> {
+            dialog.dismiss();
+            startUpdateDownload(url, assetName, ver);
+        });
+        dialog.show();
+    }
+
+    private boolean canInstallPackages() {
+        if (Build.VERSION.SDK_INT < 26) return true;
+        try { return getPackageManager().canRequestPackageInstalls(); }
+        catch (Exception e) { return false; }
+    }
+
+    private void requestInstallPermission() {
+        aguardandoPermissaoInstalar = true;
+        try {
+            Toast.makeText(this, "Permita instalar apps pelo Frogg para concluir a atualização.",
+                    Toast.LENGTH_LONG).show();
+            startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:" + getPackageName())));
+        } catch (Exception ignored) {}
+    }
+
+    /** Download dentro do app, sem pagina estranha: progresso,
+     *  cache proprio, tamanho conferido, instalador do Android. */
+    private void startUpdateDownload(final String url, String assetName,
+                                     final String version) {
+        final String name = (assetName == null || assetName.isEmpty())
+                ? "Frogg.v" + version + ".apk" : assetName;
+        pendingUpdateUrl = url;
+        final Dialog dialog = new Dialog(this);
+        dialog.setCancelable(false);
+        LinearLayout card = dialogCard(dialog);
+        addDialogFrog(card);
+        TextView title = text("Baixando atualização…", 21, fg, true);
+        title.setGravity(Gravity.CENTER);
+        title.setPadding(0, dp(12), 0, dp(6));
+        card.addView(title);
+        final TextView pct = text("0%", 30, fg, true);
+        pct.setGravity(Gravity.CENTER);
+        card.addView(pct);
+        final ProgressBar bar = new ProgressBar(this, null,
+                android.R.attr.progressBarStyleHorizontal);
+        bar.setMax(100);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        blp.setMargins(0, dp(14), 0, 0);
+        card.addView(bar, blp);
+        dialog.show();
+        new Thread(() -> {
+            try {
+                File dir = new File(getCacheDir(), "updates");
+                if (!dir.exists()) dir.mkdirs();
+                File out = new File(dir, name);
+                HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+                c.setConnectTimeout(15000);
+                c.setReadTimeout(30000);
+                c.setInstanceFollowRedirects(true);
+                c.setRequestProperty("User-Agent", "Frogg/" + appVersion() + " (Android)");
+                if (c.getResponseCode() != 200)
+                    throw new Exception("HTTP " + c.getResponseCode());
+                long total = c.getContentLength();
+                InputStream in = c.getInputStream();
+                FileOutputStream fos = new FileOutputStream(out);
+                byte[] buf = new byte[65536];
+                long done = 0;
+                int n, lastPct = -1;
+                while ((n = in.read(buf)) > 0) {
+                    fos.write(buf, 0, n);
+                    done += n;
+                    final int p = total > 0 ? (int) (done * 100 / total) : -1;
+                    final long doneNow = done;
+                    if (p != lastPct) {
+                        lastPct = p;
+                        handler.post(() -> {
+                            if (p >= 0) { pct.setText(p + "%"); bar.setProgress(p); }
+                            else pct.setText(formatSize(doneNow));
+                        });
+                    }
+                }
+                fos.close(); in.close();
+                if (total > 0 && done != total)
+                    throw new Exception("tamanho " + done + "/" + total);
+                if (!apkCompativel(out))
+                    throw new Exception("arquivo incompativel");
+                pendingUpdateFile = out;
+                prefs().edit()
+                        .putString("update_pending_version",
+                                versionFromApkName(name).isEmpty()
+                                        ? version : versionFromApkName(name))
+                        .putString("update_pending_name", name)
+                        .putString("update_pending_url", url)
+                        .apply();
+                handler.post(() -> {
+                    dialog.dismiss();
+                    refreshUpdateButton();
+                    if (canInstallPackages()) launchUpdateInstaller();
+                    else requestInstallPermission();
+                });
+            } catch (Exception e) {
+                handler.post(() -> {
+                    dialog.dismiss();
+                    refreshUpdateButton();
+                    if (statusView != null)
+                        statusView.setText("Não foi possível baixar a atualização. Tente de novo pelo botão abaixo.");
+                });
+            }
+        }, "frogg-update-download").start();
+    }
+
+    private void launchUpdateInstaller() {
+        try {
+            if (pendingUpdateFile == null || !pendingUpdateFile.exists()) return;
+            Uri uri = new Uri.Builder().scheme("content")
+                    .authority(getPackageName() + ".updatefiles")
+                    .appendPath(pendingUpdateFile.getName()).build();
+            Intent i = new Intent(Intent.ACTION_VIEW);
+            i.setDataAndType(uri, "application/vnd.android.package-archive");
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    | Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+            // Mantem o pendente: cancelar o instalador nao obriga
+            // baixar de novo, o botao vira Instalar atualizacao.
+        } catch (Exception e) {
+            if (statusView != null)
+                statusView.setText("Não foi possível abrir o instalador. Toque em Instalar atualização pra tentar de novo.");
+        }
+    }
+
+    private void onRecordPressed() {
+        if (RecordService.recording) {
+            startService(new Intent(this, RecordService.class).setAction(RecordService.ACTION_STOP));
+            return;
+        }
+        boolean needMic = Prefs.microfone(this)
+                && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED;
+        boolean needNotif = Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED;
+        if (needMic || needNotif) {
+            String[] perms = needMic && needNotif
+                    ? new String[]{Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS}
+                    : new String[]{needMic ? Manifest.permission.RECORD_AUDIO : Manifest.permission.POST_NOTIFICATIONS};
+            requestPermissions(perms, REQ_PERMS);
+            return;
+        }
+        requestCapture();
+    }
+
+    @Override public void onRequestPermissionsResult(int code, String[] perms, int[] results) {
+        super.onRequestPermissionsResult(code, perms, results);
+        if (code == REQ_PERMS) {
+            if (Prefs.microfone(this)
+                    && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                statusView.setText("Sem permissão de microfone. Desligue o microfone nos ajustes ou permita.");
+                return;
+            }
+            requestCapture();
+        }
+    }
+
+    private void requestCapture() {
+        if (freeGb() < 1) {
+            statusView.setText("Espaço livre insuficiente pra gravar.");
+            return;
+        }
+        MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
+        startActivityForResult(mpm.createScreenCaptureIntent(), REQ_CAPTURE);
+    }
+
+    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_CAPTURE) return;
+        if (resultCode != RESULT_OK || data == null) {
+            statusView.setText("Gravação cancelada na permissão do Android.");
+            return;
+        }
+        DisplayMetrics dm = new DisplayMetrics();
+        getWindowManager().getDefaultDisplay().getRealMetrics(dm);
+        boolean landscape = dm.widthPixels > dm.heightPixels;
+        Intent svc = new Intent(this, RecordService.class)
+                .setAction(RecordService.ACTION_START)
+                .putExtra("resultCode", resultCode)
+                .putExtra("data", data)
+                .putExtra("landscape", landscape)
+                .putExtra("density", dm.densityDpi);
+        if (Build.VERSION.SDK_INT >= 26) startForegroundService(svc);
+        else startService(svc);
+    }
+}
