@@ -97,6 +97,14 @@ public class MainActivity extends Activity {
         }
         applyTheme();
         setContentView(buildUi());
+        String tileMessage = getIntent() != null
+                ? getIntent().getStringExtra("tileMessage") : null;
+        if (tileMessage != null && !tileMessage.isEmpty() && statusView != null) {
+            if (!RecordService.recording && !RecordService.processing)
+                RecordService.status = tileMessage;
+            statusView.setText(tileMessage);
+            Diag.log("painel: app aberto com aviso: " + tileMessage);
+        }
         UpdateCheckReceiver.agendar(this);
         maybeSilentUpdateCheck();
         if (!splashShown && !autoStartPending) {
@@ -105,11 +113,29 @@ public class MainActivity extends Activity {
         }
     }
 
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (intent == null) return;
+        String tileMessage = intent.getStringExtra("tileMessage");
+        if (tileMessage != null && !tileMessage.isEmpty() && statusView != null) {
+            if (!RecordService.recording && !RecordService.processing)
+                RecordService.status = tileMessage;
+            statusView.setText(tileMessage);
+            Diag.log("painel: app ja aberto recebeu aviso: " + tileMessage);
+        }
+        if (intent.getBooleanExtra("autostart", false)
+                && !RecordService.recording && !RecordService.processing) {
+            autoStartPending = true;
+        }
+    }
+
     @Override protected void onResume() {
         super.onResume();
         Diag.log("app: tela em primeiro plano, gravando=" + RecordService.recording);
         handler.post(tick);
         refreshUpdateButton();
+        SapoTileService.requestRefresh(this);
         // So relanca o instalador se acabou de voltar da tela de
         // permissao. Sem esta guarda, voltar do instalador
         // relancava em loop (licao do NV-CAT, campo 17/12/2026).
@@ -317,7 +343,7 @@ public class MainActivity extends Activity {
         root.addView(sectionLabel("Orientação"));
         orientRow = chipRow();
         root.addView(orientRow);
-        TextView orientHint = text("Travar mantém a orientação do início. Acompanhar segue a rotação sem interromper a gravação, que continua em segundo plano até você parar.",
+        TextView orientHint = text("Travar mantém a orientação do início. Acompanhar segue a orientação do aplicativo exposto na tela, não o giro do celular: jogo horizontal grava horizontal, app vertical grava vertical, sem interromper a gravação.",
                 13, muted, false);
         orientHint.setPadding(dp(4), dp(8), dp(4), dp(18));
         root.addView(orientHint);
@@ -347,7 +373,7 @@ public class MainActivity extends Activity {
         lastView.setPadding(dp(8), dp(22), dp(8), 0);
         root.addView(lastView);
 
-        TextView credit = text("Frogg v0.11 · By @thianmatos", 12, muted, false);
+        TextView credit = text("Frogg v0.13 · By @thianmatos", 12, muted, false);
         credit.setGravity(Gravity.CENTER);
         credit.setPadding(0, dp(10), 0, 0);
         root.addView(credit);
@@ -453,7 +479,7 @@ public class MainActivity extends Activity {
             Prefs.setTravarOrientacao(this, true);
             refreshChips();
         }));
-        orientRow.addView(chip("Acompanhar rotação", !Prefs.travarOrientacao(this), v -> {
+        orientRow.addView(chip("Acompanhar o app", !Prefs.travarOrientacao(this), v -> {
             Prefs.setTravarOrientacao(this, false);
             refreshChips();
         }));

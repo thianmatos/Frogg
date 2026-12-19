@@ -161,7 +161,7 @@ final class Diag {
           .append(" fps, bitrate alto proporcional (nativa A06 720x1600 cerca de 14 Mbps a 30 fps, 18 Mbps a 60; fps maximo 540x1200 cerca de 8; full hd 32)\n");
         sb.append("- encoder: MediaCodec com limite de quadros ao encoder, sem B-frames, keyframe 3s, prioridade realtime; MediaRecorder so como fallback\n");
         sb.append("- orientacao: ").append(Prefs.travarOrientacao(c)
-                ? "travar no inicio" : "acompanhar rotacao").append("\n");
+                ? "travar no inicio" : "acompanhar orientacao do aplicativo exposto").append("\n");
         int am2 = Prefs.audioMode(c);
         sb.append("- audio: ").append(am2 == Prefs.AUDIO_SISTEMA ? "som do sistema"
                 : am2 == Prefs.AUDIO_MIC ? "microfone" : "sem audio").append("\n");

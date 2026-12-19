@@ -81,7 +81,7 @@ final class Prefs {
     static boolean travarOrientacao(Context c) { return sp(c).getBoolean("travar", true); }
     static void setTravarOrientacao(Context c, boolean v) {
         sp(c).edit().putBoolean("travar", v).apply();
-        Diag.init(c); Diag.log("ajuste: orientacao = " + (v ? "travar no inicio" : "acompanhar rotacao"));
+        Diag.init(c); Diag.log("ajuste: orientacao = " + (v ? "travar no inicio" : "acompanhar orientacao do aplicativo exposto"));
     }
 
     /** 0 = som do sistema, 1 = microfone, 2 = sem áudio.

@@ -8,6 +8,7 @@ import android.app.Service;
 import android.content.ContentValues;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
+import android.content.res.Configuration;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
 import android.media.MediaMetadataRetriever;
@@ -34,7 +35,7 @@ import android.os.PowerManager;
 import android.os.SystemClock;
 import android.provider.MediaStore;
 import android.util.Log;
-import android.view.OrientationEventListener;
+import android.view.Display;
 import android.view.Surface;
 
 import java.io.File;
@@ -126,9 +127,17 @@ public class RecordService extends Service {
     private int densityDpi;
     private long ceilingBytes;
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private OrientationEventListener orientationListener;
+    private DisplayManager displayManager;
+    private DisplayManager.DisplayListener displayListener;
     private int lastOrientationBucket = -1;
     private int pendingOrientationBucket = -1;
+    private final Runnable displayOrientationPoll = new Runnable() {
+        @Override public void run() {
+            if (!recording || stopping || !followRotation) return;
+            checkDisplayOrientation("verificacao periodica");
+            handler.postDelayed(this, 500);
+        }
+    };
     private boolean stopping = false;
     private volatile boolean rotating = false;
     private long segmentStartElapsed = 0;
@@ -219,6 +228,19 @@ public class RecordService extends Service {
         int resultCode = intent.getIntExtra("resultCode", 0);
         Intent data = intent.getParcelableExtra("data");
         landscape = intent.getBooleanExtra("landscape", false);
+        // Orientacao do aplicativo EXPOSTO (display logico), nao do
+        // sensor fisico: jogo horizontal com celular em pe continua
+        // horizontal; app vertical com celular deitado continua
+        // vertical. A tela que chamou pode estar vertical (painel)
+        // com o jogo horizontal atras dela.
+        int exposedBucket = displayOrientationBucket();
+        if (exposedBucket >= 0 && (exposedBucket == 1) != landscape) {
+            Diag.log("orientacao exposta: inicio ajustado de "
+                    + (landscape ? "horizontal" : "vertical") + " para "
+                    + (exposedBucket == 1 ? "horizontal" : "vertical")
+                    + " pelo display, sensor fisico ignorado");
+            landscape = exposedBucket == 1;
+        }
         densityDpi = intent.getIntExtra("density", 320);
         followRotation = !Prefs.travarOrientacao(this);
         audioMode = Prefs.audioMode(this);
@@ -233,6 +255,7 @@ public class RecordService extends Service {
                 + ", teto=" + Prefs.tetoGb(this) + " GB, " + Diag.batteryInfo(this));
         starting = true;
         status = "Iniciando gravação…";
+        SapoTileService.requestRefresh(this);
         try {
             startForegroundWithNotification();
             Diag.log("servico: primeiro plano ativo");
@@ -270,6 +293,7 @@ public class RecordService extends Service {
             handler.postDelayed(ceilingWatch, 1000);
             if (followRotation) startOrientationWatch();
             updateNotification();
+            SapoTileService.requestRefresh(this);
         } catch (Throwable e) {
             Diag.log("gravacao: falha ao iniciar", e);
             Log.e(TAG, "falha ao iniciar", e);
@@ -278,6 +302,7 @@ public class RecordService extends Service {
             cleanupCapture();
             recording = false;
             starting = false;
+            SapoTileService.requestRefresh(this);
             releaseWakeLock();
             stopForeground(true);
             stopSelf();
@@ -711,44 +736,125 @@ public class RecordService extends Service {
         }
     }
 
-    private void startOrientationWatch() {
-        lastOrientationBucket = landscape ? 1 : 0;
-        pendingOrientationBucket = lastOrientationBucket;
-        orientationListener = new OrientationEventListener(this) {
-            @Override public void onOrientationChanged(int degrees) {
-                if (!recording || stopping || rotating || degrees == ORIENTATION_UNKNOWN) return;
-                // Histerese: so zonas claras contam. Perto da diagonal
-                // (ex.: 314/315 graus no diagnostico) nao flipa nem loga.
-                int bucket;
-                if ((degrees >= 60 && degrees <= 120) || (degrees >= 240 && degrees <= 300)) bucket = 1;
-                else if (degrees >= 330 || degrees <= 30 || (degrees >= 150 && degrees <= 210)) bucket = 0;
-                else return;
-                if (bucket == pendingOrientationBucket) return;
-                pendingOrientationBucket = bucket;
-                Diag.log("rotacao: sensor " + degrees + " graus, nova orientacao="
-                        + (bucket == 1 ? "horizontal" : "vertical") + " (aguardando estabilizar)");
-                final int target = bucket;
-                handler.postDelayed(new Runnable() {
-                    @Override public void run() {
-                        if (!recording || stopping || rotating) return;
-                        if (pendingOrientationBucket != target) return;
-                        if (target == lastOrientationBucket) return;
-                        if (SystemClock.elapsedRealtime() - segmentStartElapsed < 2000) {
-                            handler.postDelayed(this, 1000);
-                            return;
-                        }
-                        lastOrientationBucket = target;
-                        rotateSegment(target == 1);
-                    }
-                }, 700);
-            }
-        };
-        if (orientationListener.canDetectOrientation()) {
-            orientationListener.enable();
-            Diag.log("rotacao: acompanhando de verdade, troca dimensoes ao girar");
-        } else {
-            Diag.log("rotacao: aparelho nao detecta orientacao");
+    /**
+     * Orientacao do conteudo EXPOSTO: rotacao logica do display
+     * padrao (Surface.ROTATION_*). E o que o aplicativo em primeiro
+     * plano esta mostrando, nao o giro fisico do aparelho: com
+     * rotacao travada ou app vertical, deitar o celular nao muda o
+     * display e nao gera parte nova; jogo que forca horizontal muda
+     * o display mesmo com o celular em pe. Retorna 1 horizontal,
+     * 0 vertical, -1 se o display nao puder ser lido.
+     */
+    private int displayOrientationBucket() {
+        try {
+            if (displayManager == null)
+                displayManager = (DisplayManager) getSystemService(DISPLAY_SERVICE);
+            if (displayManager == null) return -1;
+            Display d = displayManager.getDisplay(Display.DEFAULT_DISPLAY);
+            if (d == null) return -1;
+            int r = d.getRotation();
+            return (r == Surface.ROTATION_90 || r == Surface.ROTATION_270) ? 1 : 0;
+        } catch (Exception e) {
+            return -1;
         }
+    }
+
+    private String displayRotationName() {
+        try {
+            if (displayManager == null)
+                displayManager = (DisplayManager) getSystemService(DISPLAY_SERVICE);
+            Display d = displayManager == null ? null
+                    : displayManager.getDisplay(Display.DEFAULT_DISPLAY);
+            if (d == null) return "desconhecida";
+            switch (d.getRotation()) {
+                case Surface.ROTATION_90: return "90";
+                case Surface.ROTATION_180: return "180";
+                case Surface.ROTATION_270: return "270";
+                default: return "0";
+            }
+        } catch (Exception e) {
+            return "desconhecida";
+        }
+    }
+
+    @Override public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        // Mudanca de configuracao acompanha o conteudo exposto;
+        // serve de gatilho extra, a decisao continua sendo o display.
+        if (recording && followRotation)
+            checkDisplayOrientation("configuracao do sistema");
+    }
+
+    private void startOrientationWatch() {
+        int exposed = displayOrientationBucket();
+        lastOrientationBucket = exposed >= 0 ? exposed : (landscape ? 1 : 0);
+        pendingOrientationBucket = lastOrientationBucket;
+        try {
+            if (displayManager == null)
+                displayManager = (DisplayManager) getSystemService(DISPLAY_SERVICE);
+            displayListener = new DisplayManager.DisplayListener() {
+                @Override public void onDisplayAdded(int displayId) {}
+                @Override public void onDisplayRemoved(int displayId) {}
+                @Override public void onDisplayChanged(int displayId) {
+                    if (displayId == Display.DEFAULT_DISPLAY)
+                        checkDisplayOrientation("mudanca do display");
+                }
+            };
+            if (displayManager != null)
+                displayManager.registerDisplayListener(displayListener, handler);
+        } catch (Exception e) {
+            Diag.log("orientacao exposta: listener do display recusado, "
+                    + "verificacao periodica continua", e);
+        }
+        // Verificacao periodica barata como rede de seguranca pra
+        // aparelho que nao avisar a mudanca do display.
+        handler.removeCallbacks(displayOrientationPoll);
+        handler.postDelayed(displayOrientationPoll, 500);
+        Diag.log("orientacao exposta: acompanhando o aplicativo exposto "
+                + "(display rotacao=" + displayRotationName() + ", "
+                + (lastOrientationBucket == 1 ? "horizontal" : "vertical")
+                + "), sensor fisico do celular ignorado");
+    }
+
+    private void stopOrientationWatch() {
+        handler.removeCallbacks(displayOrientationPoll);
+        try {
+            if (displayManager != null && displayListener != null)
+                displayManager.unregisterDisplayListener(displayListener);
+        } catch (Exception ignored) {}
+        displayListener = null;
+    }
+
+    private void checkDisplayOrientation(String source) {
+        if (!recording || stopping || rotating || !followRotation) return;
+        int bucket = displayOrientationBucket();
+        if (bucket < 0 || bucket == pendingOrientationBucket) return;
+        pendingOrientationBucket = bucket;
+        if (bucket == lastOrientationBucket) {
+            Diag.log("orientacao exposta: voltou para "
+                    + (bucket == 1 ? "horizontal" : "vertical")
+                    + " antes de estabilizar, troca cancelada sem parte nova");
+            return;
+        }
+        Diag.log("orientacao exposta: aplicativo exposto agora "
+                + (bucket == 1 ? "horizontal" : "vertical")
+                + " (display rotacao=" + displayRotationName() + ", via "
+                + source + "), aguardando estabilizar");
+        final int target = bucket;
+        handler.postDelayed(new Runnable() {
+            @Override public void run() {
+                if (!recording || stopping || rotating) return;
+                if (pendingOrientationBucket != target) return;
+                if (displayOrientationBucket() != target) return;
+                if (target == lastOrientationBucket) return;
+                if (SystemClock.elapsedRealtime() - segmentStartElapsed < 2000) {
+                    handler.postDelayed(this, 1000);
+                    return;
+                }
+                lastOrientationBucket = target;
+                rotateSegment(target == 1);
+            }
+        }, 700);
     }
 
     /**
@@ -764,7 +870,7 @@ public class RecordService extends Service {
         if (!recording || stopping || rotating) return;
         rotating = true;
         final boolean oldLandscape = landscape;
-        Diag.log("rotacao: confirmada para " + (newLandscape ? "horizontal" : "vertical")
+        Diag.log("orientacao exposta: confirmada para " + (newLandscape ? "horizontal" : "vertical")
                 + ", trocando segmento de " + currentDims);
         status = "Girando para " + (newLandscape ? "horizontal" : "vertical") + "…";
         updateNotification();
@@ -789,7 +895,7 @@ public class RecordService extends Service {
                     pendingOrientationBucket = lastOrientationBucket;
                     startSegment(oldLandscape);
                 }
-                Diag.log("rotacao: segmento " + segmentIndex + " gravando " + currentDims
+                Diag.log("orientacao exposta: segmento " + segmentIndex + " gravando " + currentDims
                         + " (" + (landscape ? "horizontal" : "vertical") + "), sem desligar");
                 status = "Gravando " + currentDims + " (" + (landscape ? "horizontal" : "vertical") + ").";
                 updateNotification();
@@ -837,8 +943,9 @@ public class RecordService extends Service {
         Diag.log("gravacao: parada iniciada, duracao=" + (finalMillis / 1000) + "s, segmentos="
                 + segments.size());
         handler.removeCallbacks(ceilingWatch);
-        if (orientationListener != null) orientationListener.disable();
+        stopOrientationWatch();
         processing = true;
+        SapoTileService.requestRefresh(this);
         processPercent = 0;
         processLabel = "Processando vídeo…";
         status = processLabel;
@@ -1043,6 +1150,7 @@ public class RecordService extends Service {
                     + ((SystemClock.elapsedRealtime() - processStartMs) / 1000)
                     + "s, status=" + status);
             processing = false;
+            SapoTileService.requestRefresh(this);
             processLabel = "";
             releaseWakeLock();
             handler.post(() -> {

@@ -16,7 +16,7 @@ O custo dele é armazenamento. Pra manter essa qualidade, ele usa espaço tempor
 - Qualidade em 4 modos: Nativa 30 fps (padrão), Jogo fluido nativa 60 fps, FPS máximo com resolução reduzida a 75% e Full HD opcional com aviso de custo de fps
 - Encoder com limite real de quadros entregues, sem B-frames, keyframe a cada 3 segundos e prioridade de tempo real, pra não processar quadro a mais e derrubar o jogo
 - Processamento final em uma passada só: com som do sistema, junta áudio e vídeo direto na galeria, sem copiar o arquivo duas vezes
-- Reconhece a orientação e deixa você escolher: travar na orientação do início ou acompanhar a rotação
+- Reconhece a orientação e deixa você escolher: travar na orientação do início ou acompanhar a orientação do aplicativo exposto na tela (não o giro físico do celular)
 - Cronômetro grande mostra o tempo da gravação e congela no tempo final
 - Teto temporário escolhido por você (5, 10, 15, 20 ou 30 GB) com o tempo estimado na tela
 - Ao bater no teto, para e salva sozinho
@@ -43,6 +43,8 @@ Sempre baixe o Frogg pela página oficial: https://github.com/thianmatos/Frogg/r
 Baixando uma versão de fora, você pode estar instalando uma cópia alterada. Se alguém te mandou o APK por fora, apague e baixe do oficial.
 
 ## Versões
+
+- v0.13: botão Frogg no painel rápido com o sapinho exato do app, escuro quando parado e branco quando gravando. Toque parado pede a permissão de captura e começa sem abrir a tela principal; toque gravando para sem abrir o app; durante o processamento, abre o app mostrando o estado. Acompanhar orientação agora segue o aplicativo exposto na tela (rotação lógica do display), não o sensor físico do celular: deitar o aparelho com app vertical não gera parte nova, e jogo que força horizontal grava horizontal. Diagnóstico registra a orientação exposta e a origem da troca.
 
 - v0.11: botão Buscar atualizações com retorno visível: vira "Buscando atualização…" e desativa durante a busca, depois mostra no próprio botão se há atualização, se já está na versão mais recente ou se não deu pra buscar. Correções do diagnóstico v0.10: aviso de som mudo só quando nenhuma parte salva tem áudio (parte curta muda não apaga o som da parte principal) e validação de segmento por duração/dimensões, não por tamanho mínimo (fragmento inválido minúsculo é descartado em vez de acumular temporário, partes numeradas sem buraco).
 
