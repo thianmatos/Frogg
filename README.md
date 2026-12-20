@@ -6,7 +6,7 @@ By @thianmatos
 
 ## A proposta
 
-A maioria dos gravadores de tela pesa durante a gravação: o celular esquenta, o jogo engasga e a qualidade cai. O Frogg faz o caminho contrário. Ele codifica por hardware com bitrate leve durante a gravação e deixa o trabalho pesado (juntar áudio, validar e salvar na galeria) pra depois que você para, então o aparelho trabalha pouco na hora do jogo.
+A maioria dos gravadores de tela pesa durante a gravação: o celular esquenta, o jogo engasga e a qualidade cai. O Frogg faz o caminho contrário. Ele codifica por hardware com bitrate alto, então durante a gravação o aparelho trabalha pouco e a imagem fica com qualidade máxima.
 
 O custo dele é armazenamento. Pra manter essa qualidade, ele usa espaço temporário enquanto grava. Quando você para, o vídeo final entra na galeria e o temporário é apagado. Por isso o Frogg pede uma memória generosa sobrando no celular antes de gravar. Você escolhe o teto temporário em GB e o app mostra quanto tempo de vídeo aquele teto permite.
 
@@ -14,8 +14,7 @@ O custo dele é armazenamento. Pra manter essa qualidade, ele usa espaço tempor
 
 - Grava na resolução nativa e na proporção real do celular, vertical ou horizontal conforme o celular estiver
 - Qualidade em 4 modos: Nativa 30 fps (padrão), Jogo fluido nativa 60 fps, FPS máximo com resolução reduzida a 75% e Full HD opcional com aviso de custo de fps
-- Encoder com limite real de quadros entregues, sem B-frames, keyframe a cada 5 segundos, bitrate variável e prioridade de tempo real, pra não processar quadro a mais e derrubar o jogo
-- Durante a gravação ele fica quieto: interface atualiza 1 vez por segundo, verificações internas são espaçadas e o áudio usa buffers grandes. Juntar áudio, validar e salvar na galeria só acontece depois de parar, com barra de progresso
+- Encoder com limite real de quadros entregues, sem B-frames, keyframe a cada 3 segundos e prioridade de tempo real, pra não processar quadro a mais e derrubar o jogo
 - Processamento final em uma passada só: com som do sistema, junta áudio e vídeo direto na galeria, sem copiar o arquivo duas vezes
 - Reconhece a orientação e deixa você escolher: travar na orientação do início ou acompanhar a orientação do aplicativo exposto na tela (não o giro físico do celular)
 - Cronômetro grande mostra o tempo da gravação e congela no tempo final
@@ -33,7 +32,7 @@ O custo dele é armazenamento. Pra manter essa qualidade, ele usa espaço tempor
 
 - O Android pede a permissão de gravar a tela a cada gravação. Nenhum app legítimo pula isso.
 - Tela de banco, streaming e janela segura aparece preta na gravação. É proteção do Android.
-- Sem espaço livre generoso, a gravação longa não cabe. O app mostra o espaço livre e o tempo estimado antes de gravar.
+- Sem espaço livre generoso, não tem qualidade máxima. O app mostra o espaço livre e o tempo estimado antes de gravar.
 - Som do sistema depende do aplicativo gravado permitir a captura interna. Jogo que bloqueia sai sem esse som, e o Frogg avisa na tela.
 
 ## Baixe só o oficial
@@ -44,7 +43,9 @@ Baixando uma versão de fora, você pode estar instalando uma cópia alterada. S
 
 ## Versões
 
-- v0.15: rodada pra poupar ainda mais o fps de quem está jogando, respeitando a proposta do app: leve durante, pesado depois. Bitrates menores em todos os modos (no A06: nativa ~14,2 para ~10,7 Mbps, jogo fluido ~18,5 para ~13,9 Mbps, FPS máximo ~8 para ~6 Mbps, Full HD 32 para 24 Mbps), encoder em bitrate variável em vez de constante, keyframe a cada 5 segundos em vez de 3, buffers de áudio maiores, interface atualizando 1 vez por segundo e verificações internas espaçadas (teto a cada 2 segundos, registro interno a cada ~10 segundos, orientação do aplicativo exposto continua pelo listener do display com verificação de segurança a cada 1 segundo). Juntar áudio, validar e salvar na galeria continua só depois de parar, agora com prioridade menor pra não roubar fps se a pessoa voltar pro jogo durante o processamento. Trocas honestas: um pouco menos de folga de qualidade em movimento muito rápido, busca no vídeo um pouco menos fina e processamento final podendo levar um pouco mais se o jogo estiver aberto. Resolução, modos de qualidade, orientação do aplicativo exposto, botão do painel e atualização dentro do app não mudaram.
+- v0.16: volta ao comportamento da v0.14. A rodada de economia de fps da v0.15 foi desfeita por completo (bitrate, encoder, keyframe, áudio, interface e processamento como na v0.14), porque o áudio ficou bugado. Sem botão Compartilhar diagnóstico, como na v0.14.
+
+- v0.15: rodada de economia de fps desfeita na v0.16 (áudio bugado); não use.
 
 - v0.14: removido o botão Compartilhar diagnóstico da tela principal. O registro interno continua existindo no aparelho, sem botão de compartilhamento. Buscar atualizações passa a ser o último botão da tela.
 

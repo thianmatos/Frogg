@@ -83,7 +83,7 @@ public class MainActivity extends Activity {
     private final Runnable tick = new Runnable() {
         @Override public void run() {
             refreshState();
-            handler.postDelayed(this, 1000); // 1x/s basta pro cronometro; em segundo plano o tick para no onPause
+            handler.postDelayed(this, 500); // UI leve; em segundo plano o tick para no onPause
         }
     };
 
@@ -331,7 +331,7 @@ public class MainActivity extends Activity {
         qualidadeRow = chipRow();
         qualidadeRow.setOrientation(LinearLayout.VERTICAL);
         root.addView(qualidadeRow);
-        TextView qualidadeHint = text("Nativa grava na resolução real da tela a 30 fps, leve durante o jogo e com o trabalho pesado depois de parar. "
+        TextView qualidadeHint = text("Nativa grava na resolução real da tela a 30 fps, qualidade máxima sem pesar no jogo. "
                 + "Jogo fluido grava nativa a 60 fps pra jogo rápido. "
                 + "FPS máximo reduz a resolução pra poupar o fps do jogo ao máximo. "
                 + "Full HD amplia a imagem além da tela: não cria detalhe novo e pode derrubar o fps em jogo.",
@@ -373,7 +373,7 @@ public class MainActivity extends Activity {
         lastView.setPadding(dp(8), dp(22), dp(8), 0);
         root.addView(lastView);
 
-        TextView credit = text("Frogg v0.15 · By @thianmatos", 12, muted, false);
+        TextView credit = text("Frogg v0.16 · By @thianmatos", 12, muted, false);
         credit.setGravity(Gravity.CENTER);
         credit.setPadding(0, dp(10), 0, 0);
         root.addView(credit);

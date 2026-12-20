@@ -135,10 +135,7 @@ public class RecordService extends Service {
         @Override public void run() {
             if (!recording || stopping || !followRotation) return;
             checkDisplayOrientation("verificacao periodica");
-            // Listener/configuracao sao o caminho principal; esta
-            // verificacao e so rede de seguranca, 1x por segundo
-            // pra nao acordar a thread principal a toa no jogo.
-            handler.postDelayed(this, 1000);
+            handler.postDelayed(this, 500);
         }
     };
     private boolean stopping = false;
@@ -158,8 +155,7 @@ public class RecordService extends Service {
                 total += seg.video.length();
                 if (seg.audio != null) total += seg.audio.length();
             }
-            // Diagnostico a cada ~10 s: ritmo de escrita e bateria.
-            // Registro interno nao pode competir com o jogo.
+            // Diagnostico a cada ~5 s: ritmo de escrita e bateria.
             if (++statsCounter % 5 == 0) {
                 long now = SystemClock.elapsedRealtime();
                 double mbps = lastStatsMs > 0
@@ -181,9 +177,7 @@ public class RecordService extends Service {
                 stopRecording();
                 return;
             }
-            // Teto em GB nao precisa de checagem a cada segundo:
-            // a cada 2 s o excesso possivel e de poucos MB.
-            handler.postDelayed(this, 2000);
+            handler.postDelayed(this, 1000);
         }
     };
 
@@ -296,7 +290,7 @@ public class RecordService extends Service {
             lastStatsMs = startElapsed; lastStatsBytes = 0; statsCounter = 0;
             Diag.log("gravacao: iniciada " + currentDims + ", segmento " + segmentIndex
                     + ", servico em primeiro plano, continua em segundo plano ate parar");
-            handler.postDelayed(ceilingWatch, 2000);
+            handler.postDelayed(ceilingWatch, 1000);
             if (followRotation) startOrientationWatch();
             updateNotification();
             SapoTileService.requestRefresh(this);
@@ -404,11 +398,7 @@ public class RecordService extends Service {
                         MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
                 fmt.setInteger(MediaFormat.KEY_BIT_RATE, br);
                 fmt.setInteger(MediaFormat.KEY_FRAME_RATE, currentFps);
-                // Keyframe a cada 5 s: menos picos de trabalho do
-                // encoder durante o jogo. A troca e busca no video
-                // um pouco menos fina; cada parte nova ja comeca
-                // com keyframe proprio.
-                fmt.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 5);
+                fmt.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 3);
                 if (tuned == 1) {
                     // Limite real de quadros ao encoder.
                     fmt.setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, (float) currentFps);
@@ -418,10 +408,8 @@ public class RecordService extends Service {
                         fmt.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0);
                     if (Build.VERSION.SDK_INT >= 30)
                         fmt.setInteger(MediaFormat.KEY_LATENCY, 1);
-                    // VBR: cena parada/menus nao forcam escrita
-                    // constante; o bitrate vira alvo medio, nao piso.
                     fmt.setInteger(MediaFormat.KEY_BITRATE_MODE,
-                            MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR);
+                            MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR);
                 }
                 videoCodec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
                 String codecName = videoCodec.getName();
@@ -458,7 +446,7 @@ public class RecordService extends Service {
                         + ", caminho=" + encoderPath
                         + ", maxFpsEncoder=" + currentFps
                         + ", semBFrames=" + (tuned == 1)
-                        + ", keyframe=5s, vbr=" + (tuned == 1));
+                        + ", keyframe=3s");
                 if (scale < 1.0) {
                     status = "Gravando " + currentDims
                             + " (reduzido pelo limite do aparelho), " + currentFps + " fps.";
@@ -486,9 +474,7 @@ public class RecordService extends Service {
             long frameIntervalUs = 1_000_000L / Math.max(1, currentFps);
             try {
                 while (!codecEos) {
-                    // Timeout maior: em cena parada a thread acorda
-                    // menos; quadro disponivel retorna na hora.
-                    int idx = videoCodec.dequeueOutputBuffer(info, 50000);
+                    int idx = videoCodec.dequeueOutputBuffer(info, 10000);
                     if (idx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                         track = videoMuxer.addTrack(videoCodec.getOutputFormat());
                         videoMuxer.start();
@@ -631,10 +617,7 @@ public class RecordService extends Service {
                         AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_16BIT);
                 AudioRecord.Builder arb = new AudioRecord.Builder()
                         .setAudioFormat(fmt)
-                        // Buffer maior: menos acordadas da thread de
-                        // audio durante o jogo, sem mudar sincronia
-                        // (o tempo vem da contagem de amostras).
-                        .setBufferSizeInBytes(Math.max(minBuf * 8, 262144));
+                        .setBufferSizeInBytes(Math.max(minBuf * 4, 131072));
                 if (cfg != null) arb.setAudioPlaybackCaptureConfig(cfg);
                 else arb.setAudioSource(MediaRecorder.AudioSource.MIC);
                 ar = arb.build();
@@ -659,7 +642,7 @@ public class RecordService extends Service {
                 seg.audioOffsetUs = Math.max(0,
                         (systemAudioFirstSampleMs - videoStartMs) * 1000L);
 
-                byte[] pcm = new byte[65536];
+                byte[] pcm = new byte[32768];
                 long samples = 0;
                 MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
                 boolean eosSent = false, done = false;
@@ -735,9 +718,6 @@ public class RecordService extends Service {
                 systemAudioRecord = null;
             }
         }, "frogg-system-audio");
-        // Audio tem buffer grande; pode ceder vez pro jogo.
-        systemAudioThread.setPriority(Math.max(Thread.MIN_PRIORITY,
-                Thread.NORM_PRIORITY - 1));
         systemAudioThread.start();
     }
 
@@ -828,7 +808,7 @@ public class RecordService extends Service {
         // Verificacao periodica barata como rede de seguranca pra
         // aparelho que nao avisar a mudanca do display.
         handler.removeCallbacks(displayOrientationPoll);
-        handler.postDelayed(displayOrientationPoll, 1000);
+        handler.postDelayed(displayOrientationPoll, 500);
         Diag.log("orientacao exposta: acompanhando o aplicativo exposto "
                 + "(display rotacao=" + displayRotationName() + ", "
                 + (lastOrientationBucket == 1 ? "horizontal" : "vertical")
@@ -971,7 +951,7 @@ public class RecordService extends Service {
         updateNotification();
         // Parar recorder/audio pode levar segundos (join): fora da
         // thread principal pra nao travar nem derrubar o app.
-        Thread stopThread = new Thread(() -> {
+        new Thread(() -> {
             long wait0 = SystemClock.elapsedRealtime();
             while (rotating && SystemClock.elapsedRealtime() - wait0 < 10000) {
                 try { Thread.sleep(100); } catch (InterruptedException ignored) {}
@@ -979,14 +959,7 @@ public class RecordService extends Service {
             stopRecorderOnly();
             cleanupCapture();
             publishSegments();
-        }, "frogg-stop");
-        // Processamento pesado so depois de parar, e ainda assim
-        // abaixo da prioridade normal pra nao roubar fps se a
-        // pessoa voltar pro jogo enquanto ele termina. A barra de
-        // progresso continua mostrando o andamento real.
-        stopThread.setPriority(Math.max(Thread.MIN_PRIORITY,
-                Thread.NORM_PRIORITY - 2));
-        stopThread.start();
+        }, "frogg-stop").start();
     }
 
     private void acquireWakeLock() {
