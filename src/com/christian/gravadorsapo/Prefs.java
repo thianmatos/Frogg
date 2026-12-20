@@ -4,7 +4,10 @@ import android.content.Context;
 import android.content.SharedPreferences;
 
 final class Prefs {
-    static final int BITRATE_FULL_HD = 32_000_000; // 32 Mbps, hardware, qualidade alta
+    // v0.15: bitrate mais leve durante a gravacao pra poupar o fps
+    // de quem esta jogando. O trabalho pesado (juntar audio, validar
+    // e salvar na galeria) continua depois que a gravacao para.
+    static final int BITRATE_FULL_HD = 24_000_000; // 24 Mbps, hardware
     // Compatibilidade com estimativas antigas; o bitrate real da
     // gravacao vem de bitratePara(), proporcional a resolucao.
     static final int BITRATE = BITRATE_FULL_HD;
@@ -43,7 +46,8 @@ final class Prefs {
         return sn;
     }
     /** Bitrate do preset: proporcional aos pixels; jogo fluido
-     *  ganha 30% pelo dobro de quadros (A06: ~18 Mbps a 60 fps). */
+     *  ganha 30% pelo dobro de quadros (A06: ~13,9 Mbps a 60 fps,
+     *  contra ~18,5 Mbps ate a v0.14). */
     static int bitratePreset(Context c, int shortNative) {
         int alvo = ladoCurtoAlvo(c, shortNative);
         int br = bitratePara(alvo);
@@ -52,13 +56,15 @@ final class Prefs {
         return br;
     }
 
-    /** Bitrate alto proporcional aos pixels: mesma qualidade por
-     *  pixel do Full HD a 32 Mbps. A06 nativo 720x1600 -> ~14 Mbps,
-     *  contra 32 Mbps do upscale. */
+    /** Bitrate leve proporcional aos pixels: mesma qualidade por
+     *  pixel do Full HD a 24 Mbps. A06: nativo 720x1600 -> ~10,7
+     *  Mbps, fps maximo 540x1200 -> ~6 Mbps. Menos escrita e menos
+     *  trabalho do encoder durante o jogo; a troca e um pouco menos
+     *  de folga de qualidade em movimento muito rapido. */
     static int bitratePara(int shortSide) {
         double ratio = (double) shortSide / 1080.0;
         int br = (int) Math.round(BITRATE_FULL_HD * ratio * ratio);
-        return Math.max(6_000_000, Math.min(BITRATE_FULL_HD, br));
+        return Math.max(4_500_000, Math.min(BITRATE_FULL_HD, br));
     }
 
     private Prefs() {}
