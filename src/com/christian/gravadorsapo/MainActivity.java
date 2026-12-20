@@ -373,23 +373,12 @@ public class MainActivity extends Activity {
         lastView.setPadding(dp(8), dp(22), dp(8), 0);
         root.addView(lastView);
 
-        TextView credit = text("Frogg v0.13 · By @thianmatos", 12, muted, false);
+        TextView credit = text("Frogg v0.14 · By @thianmatos", 12, muted, false);
         credit.setGravity(Gravity.CENTER);
         credit.setPadding(0, dp(10), 0, 0);
         root.addView(credit);
 
-        // Penultimo botao: diagnostico .txt pronto pra compartilhar.
-        TextView diagButton = text("Compartilhar diagnóstico", 16, fg, true);
-        diagButton.setGravity(Gravity.CENTER);
-        diagButton.setBackground(rounded(cardBg, 28));
-        diagButton.setPadding(dp(24), dp(15), dp(24), dp(15));
-        LinearLayout.LayoutParams dp2 = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT);
-        dp2.setMargins(dp(16), dp(18), dp(16), 0);
-        diagButton.setOnClickListener(v -> shareDiagnostic());
-        root.addView(diagButton, dp2);
-
+        // Ultimo botao: buscar atualizacoes.
         updateButton = text("Buscar atualizações", 16, fg, true);
         updateButton.setGravity(Gravity.CENTER);
         updateButton.setBackground(rounded(cardBg, 28));
@@ -397,7 +386,7 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams up = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
-        up.setMargins(dp(16), dp(12), dp(16), 0);
+        up.setMargins(dp(16), dp(18), dp(16), 0);
         updateButton.setOnClickListener(v -> onUpdateButtonPressed());
         root.addView(updateButton, up);
         refreshUpdateButton();
@@ -661,36 +650,6 @@ public class MainActivity extends Activity {
         ok.setOnClickListener(v -> dialog.dismiss());
         card.addView(ok, op);
         dialog.show();
-    }
-
-    /** Gera o .txt de diagnostico e abre a folha de compartilhamento. */
-    private void shareDiagnostic() {
-        new Thread(() -> {
-            try {
-                File f = Diag.buildReport(this);
-                Uri uri = new Uri.Builder().scheme("content")
-                        .authority(getPackageName() + ".updatefiles")
-                        .appendPath(f.getName()).build();
-                Intent send = new Intent(Intent.ACTION_SEND);
-                send.setType("text/plain");
-                send.putExtra(Intent.EXTRA_STREAM, uri);
-                send.putExtra(Intent.EXTRA_SUBJECT, "Diagnóstico do Frogg");
-                send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                handler.post(() -> {
-                    try {
-                        startActivity(Intent.createChooser(send, "Compartilhar diagnóstico"));
-                    } catch (Exception e) {
-                        Diag.log("diagnostico: falha ao abrir compartilhamento", e);
-                        Toast.makeText(this, "Não consegui abrir o compartilhamento.",
-                                Toast.LENGTH_LONG).show();
-                    }
-                });
-            } catch (Exception e) {
-                Diag.log("diagnostico: falha ao gerar relatorio", e);
-                handler.post(() -> Toast.makeText(this,
-                        "Não consegui gerar o diagnóstico.", Toast.LENGTH_LONG).show());
-            }
-        }).start();
     }
 
     // ---------- Atualizacao dentro do app (licoes do NV-CAT) ----------

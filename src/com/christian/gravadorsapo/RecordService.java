@@ -297,8 +297,7 @@ public class RecordService extends Service {
         } catch (Throwable e) {
             Diag.log("gravacao: falha ao iniciar", e);
             Log.e(TAG, "falha ao iniciar", e);
-            status = "Não consegui iniciar a gravação: " + e.getMessage()
-                    + " Compartilhe o diagnóstico pra gente ver o motivo.";
+            status = "Não consegui iniciar a gravação: " + e.getMessage();
             cleanupCapture();
             recording = false;
             starting = false;
