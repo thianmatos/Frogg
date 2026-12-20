@@ -43,6 +43,8 @@ Baixando uma versão de fora, você pode estar instalando uma cópia alterada. S
 
 ## Versões
 
+- v0.20: correção do atraso e da qualidade do áudio do som do sistema. Alimentação de áudio restaurada como na v0.14 (leitura de 32 KB, prioridade padrão), nunca descarta amostra em silêncio, deslocamento medido até o primeiro quadro real do vídeo com silêncio físico no começo. Aprovado em campo na v0.19-teste (qualidade melhorou bastante, sincronia perfeita). Sem botão de diagnóstico, como na v0.14; Buscar atualizações é o último botão.
+
 - v0.16: volta ao comportamento da v0.14. A rodada de economia de fps da v0.15 foi desfeita por completo (bitrate, encoder, keyframe, áudio, interface e processamento como na v0.14), porque o áudio ficou bugado. Sem botão Compartilhar diagnóstico, como na v0.14.
 
 - v0.15: rodada de economia de fps desfeita na v0.16 (áudio bugado); não use.

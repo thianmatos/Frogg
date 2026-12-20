@@ -14,9 +14,10 @@ import java.util.Date;
 import java.util.Locale;
 
 /**
- * Registro interno do Frogg: guarda o que ocorre no app num arquivo
+ * Registro interno do Frogg: grava o que ocorre no app num arquivo
  * interno (sem senhas, sem conteudo da tela, sem audio, sem dados
- * pessoais). Sem botao de compartilhamento desde a v0.14.
+ * pessoais). Sem botao de diagnostico na tela (removido na v0.20,
+ * como na v0.14).
  */
 final class Diag {
     private static final long MAX_BYTES = 512 * 1024;

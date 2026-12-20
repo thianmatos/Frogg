@@ -104,12 +104,42 @@ public class RecordService extends Service {
     private volatile long framesEncoded = 0;
     private volatile long framesDroppedEst = 0;
     private volatile long lastFramePtsUs = -1;
+    private volatile long firstFramePtsUs = -1;
     private int currentFps = 30;
     private String encoderPath = "";
     private static class Seg {
         File video; File audio; long audioOffsetUs = 0; boolean audioSilent = true;
+        long videoStartMs = 0;
+        // Primeiro quadro real do segmento: pts (relogio monotonico,
+        // mesmo do carimbo de audio) e hora em que o drain o recebeu.
+        volatile long firstFramePtsUs = -1;
+        volatile long firstFrameDrainMs = 0;
+        long audioBytesRead = 0, audioBytesQueued = 0, audioBytesDiscarded = 0;
+        long audioFirstPtsUs = -1, audioLastPtsUs = -1;
         Seg(File v) { video = v; }
     }
+    // Resumo da ultima captura de audio, pro diagnostico copiavel.
+    static volatile String lastAudioDiag = "sem captura de audio nesta sessao";
+    // Qualidade de audio (teste v0.19, relato 19/12/2026: som seco,
+    // sem detalhe; antes da v0.15 parecia perfeito): diff v0.14 x
+    // v0.17/v0.18 provou taxa/bitrate/perfil/canais IDENTICOS
+    // (44,1 kHz, AAC LC 128 kbps, estereo PCM16, merge copia direta).
+    // O que mudou foi a alimentacao: leitura 32 KB -> 16 KB e
+    // prioridade de audio na thread. Esta versao restaura a
+    // alimentacao exata da v0.14 (leitura 32 KB, prioridade padrao)
+    // mantendo so a sincronia provada (sem descarte silencioso,
+    // deslocamento medido, silencio fisico) e o diagnostico.
+    // Bitrate novo NAO assumido: se a qualidade nao voltar, ai sim
+    // testa bitrate maior como variavel isolada.
+    private static final int AUDIO_SAMPLE_RATE = 44100;
+    private static final int AUDIO_BIT_RATE = 128_000;
+    private static final int AUDIO_CHANNELS = 2;
+    // Compensacao de sincronia: o pts do primeiro quadro e o instante
+    // de apresentacao na tela (depois do som do evento no jogo) e o
+    // AAC tem atraso de priming do encoder/decoder que o muxer nao
+    // sinaliza; na reproducao isso empurra o audio pra tras. Estimativa
+    // registrada no diagnostico pra calibrar com o veredito em campo.
+    private static final long SYNC_COMPENSATION_US = 100_000L;
     private final List<Seg> segments = new ArrayList<>();
     private int segmentIndex = 0;
     private String baseName = "";
@@ -432,9 +462,11 @@ public class RecordService extends Service {
                 if (virtualDisplay == null)
                     throw new IllegalStateException("VirtualDisplay nulo");
                 framesEncoded = 0; framesDroppedEst = 0; lastFramePtsUs = -1;
+                firstFramePtsUs = -1;
+                seg.firstFramePtsUs = -1; seg.firstFrameDrainMs = 0;
                 codecEos = false;
                 videoCodec.start();
-                startDrainThread();
+                startDrainThread(seg);
                 long videoStartMs = SystemClock.elapsedRealtime();
                 currentDims = d[0] + "x" + d[1];
                 encoderPath = "MediaCodec " + codecName + (tuned == 1 ? " ajustado" : " basico");
@@ -466,7 +498,7 @@ public class RecordService extends Service {
         throw last != null ? last : new IllegalStateException("MediaCodec indisponível");
     }
 
-    private void startDrainThread() {
+    private void startDrainThread(final Seg seg) {
         drainThread = new Thread(() -> {
             MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
             int track = -1;
@@ -489,6 +521,15 @@ public class RecordService extends Service {
                         buf.position(info.offset);
                         buf.limit(info.offset + info.size);
                         videoMuxer.writeSampleData(track, buf, info);
+                        if (framesEncoded == 0) {
+                            firstFramePtsUs = info.presentationTimeUs;
+                            seg.firstFramePtsUs = info.presentationTimeUs;
+                            seg.firstFrameDrainMs = SystemClock.elapsedRealtime();
+                            Diag.log("video sync: primeiro quadro ptsUs="
+                                    + info.presentationTimeUs
+                                    + ", drainElapsedMs=" + seg.firstFrameDrainMs
+                                    + ", nanoTime=" + System.nanoTime());
+                        }
                         framesEncoded++;
                         if (lastFramePtsUs >= 0) {
                             long gap = info.presentationTimeUs - lastFramePtsUs;
@@ -506,7 +547,9 @@ public class RecordService extends Service {
                     try { videoMuxer.stop(); } catch (Exception ignored) {}
                 }
                 Diag.log("encoder: drain terminou, quadros=" + framesEncoded
-                        + ", descartesEst=" + framesDroppedEst);
+                        + ", descartesEst=" + framesDroppedEst
+                        + ", primeiroPtsUs=" + firstFramePtsUs
+                        + ", ultimoPtsUs=" + lastFramePtsUs);
             } catch (Exception e) {
                 Diag.log("encoder: drain falhou", e);
                 Log.e(TAG, "drain MediaCodec falhou", e);
@@ -555,8 +598,8 @@ public class RecordService extends Service {
         recorder.setVideoFrameRate(currentFps);
         if (audioMode == Prefs.AUDIO_MIC) {
             recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
-            recorder.setAudioEncodingBitRate(128_000);
-            recorder.setAudioSamplingRate(44100);
+            recorder.setAudioEncodingBitRate(AUDIO_BIT_RATE);
+            recorder.setAudioSamplingRate(AUDIO_SAMPLE_RATE);
         }
         recorder.prepare();
         if (virtualDisplay == null) {
@@ -584,9 +627,68 @@ public class RecordService extends Service {
         }
     }
 
+    /** Estado do muxer de audio compartilhado entre enfileirar e drenar. */
+    private static class AudioMuxState {
+        int track = -1;
+        boolean started = false;
+        boolean eos = false;
+        long firstOutPtsUs = -1;
+        long lastOutPtsUs = -1;
+        long outSamples = 0;
+        String outFormatDesc = "sem formato de saida ainda";
+    }
+
+    /** Drena a saida do encoder AAC pro muxer. Nunca descarta amostra
+     *  de entrada: quem espera buffer chama isto pra liberar espaco. */
+    private void drainAudioOutput(MediaCodec codec, MediaMuxer muxer,
+                                  AudioMuxState st, long timeoutUs) {
+        MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+        int outIdx;
+        while ((outIdx = codec.dequeueOutputBuffer(info, timeoutUs)) >= 0
+                || outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+            timeoutUs = 0;
+            if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                MediaFormat of = codec.getOutputFormat();
+                st.outFormatDesc = of.toString();
+                st.track = muxer.addTrack(of);
+                muxer.start();
+                st.started = true;
+                continue;
+            }
+            ByteBuffer outBuf = codec.getOutputBuffer(outIdx);
+            if (st.started && info.size > 0
+                    && (info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
+                outBuf.position(info.offset);
+                outBuf.limit(info.offset + info.size);
+                muxer.writeSampleData(st.track, outBuf, info);
+                if (st.firstOutPtsUs < 0) st.firstOutPtsUs = info.presentationTimeUs;
+                st.lastOutPtsUs = info.presentationTimeUs;
+                st.outSamples++;
+            }
+            boolean eos = (info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
+            codec.releaseOutputBuffer(outIdx, false);
+            if (eos) { st.eos = true; break; }
+        }
+    }
+
     /** Som do sistema: AudioPlaybackCapture (Android 10+) em paralelo,
      *  AAC temporário juntado ao vídeo ao salvar. App que bloqueia a
-     *  captura sai mudo: detectamos silêncio total e avisamos honesto. */
+     *  captura sai mudo: detectamos silêncio total e avisamos honesto.
+     *
+     *  Sincronia (teste v0.17-v0.18, atraso relatado 19/12/2026):
+     *  - leitura de 16 KB (antes 32 KB) e prioridade de audio;
+     *  - NUNCA descartar amostra em silencio: sem buffer do encoder,
+     *    drena a saida e espera; se passar de 2 s, o trecho descartado
+     *    vira buraco no relogio (pts avanca), sem emendar cortando;
+     *  - deslocamento medido do carimbo real da captura
+     *    (AudioRecord.getTimestamp) ate o primeiro quadro REAL do
+     *    video (pts monotonico, mesmo relogio), nao ate a chamada de
+     *    inicio: na v0.17 o tempo de abertura da captura (~1,2 s)
+     *    virou silencio e atraso fixo. Silencio com teto de 1 s;
+     *  - deslocamento positivo vira silencio PCM no inicio do audio,
+     *    entao nenhum player/edit-list desfaz o alinhamento;
+     *  - diagnostico registra bytes lidos/enfileirados/descartados,
+     *    deslocamento, pts inicial/final e deriva periodica. */
     private void startAudioCapture(final Seg seg, File dir, final long videoStartMs) {
         if (audioMode == Prefs.AUDIO_SISTEMA && Build.VERSION.SDK_INT < 29) {
             systemAudioError = "Som do sistema precisa de Android 10 ou mais novo; gravando sem áudio.";
@@ -594,11 +696,23 @@ public class RecordService extends Service {
         }
         final File audioFile = new File(dir, baseName + "_parte" + segmentIndex + "_audio.m4a");
         seg.audio = audioFile;
+        seg.videoStartMs = videoStartMs;
         systemAudioMaxAmp = 0;
         systemAudioFirstSampleMs = 0;
         systemAudioRunning = true;
         systemAudioThread = new Thread(() -> {
             AudioRecord ar = null; MediaCodec codec = null; MediaMuxer muxer = null;
+            long bytesRead = 0, bytesQueued = 0, bytesDiscarded = 0;
+            long bytesTrimmed = 0, silenceBytes = 0;
+            long timelineFrames = 0; // relogio do audio, em quadros estereo
+            long offsetUs = 0; // deslocamento aplicado (com teto)
+            long rawOffsetUs = 0; // medido, antes do teto
+            long videoRefMs = videoStartMs; // t=0 real do video
+            String videoRefSource = "chamada de inicio (sem quadro ainda)";
+            long firstReadMs = 0, firstReadBytes = 0;
+            String offsetSource = "sem medida";
+            AudioMuxState st = new AudioMuxState();
+            final long[] counters = new long[3]; // queued, discarded, timelineFrames
             try {
                 AudioPlaybackCaptureConfiguration cfg = null;
                 if (audioMode == Prefs.AUDIO_SISTEMA) {
@@ -610,10 +724,10 @@ public class RecordService extends Service {
                 }
                 AudioFormat fmt = new AudioFormat.Builder()
                         .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                        .setSampleRate(44100)
+                        .setSampleRate(AUDIO_SAMPLE_RATE)
                         .setChannelMask(AudioFormat.CHANNEL_IN_STEREO)
                         .build();
-                int minBuf = AudioRecord.getMinBufferSize(44100,
+                int minBuf = AudioRecord.getMinBufferSize(AUDIO_SAMPLE_RATE,
                         AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_16BIT);
                 AudioRecord.Builder arb = new AudioRecord.Builder()
                         .setAudioFormat(fmt)
@@ -626,30 +740,150 @@ public class RecordService extends Service {
                 systemAudioRecord = ar;
 
                 MediaFormat outFmt = MediaFormat.createAudioFormat(
-                        MediaFormat.MIMETYPE_AUDIO_AAC, 44100, 2);
+                        MediaFormat.MIMETYPE_AUDIO_AAC, AUDIO_SAMPLE_RATE, AUDIO_CHANNELS);
                 outFmt.setInteger(MediaFormat.KEY_AAC_PROFILE,
                         MediaCodecInfo.CodecProfileLevel.AACObjectLC);
-                outFmt.setInteger(MediaFormat.KEY_BIT_RATE, 128_000);
+                outFmt.setInteger(MediaFormat.KEY_BIT_RATE, AUDIO_BIT_RATE);
                 outFmt.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384);
                 codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC);
                 codec.configure(outFmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
                 codec.start();
                 muxer = new MediaMuxer(audioFile.getAbsolutePath(),
                         MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
-                int track = -1; boolean muxStarted = false;
                 ar.startRecording();
-                systemAudioFirstSampleMs = SystemClock.elapsedRealtime();
-                seg.audioOffsetUs = Math.max(0,
-                        (systemAudioFirstSampleMs - videoStartMs) * 1000L);
+                long startCallMs = SystemClock.elapsedRealtime();
+                systemAudioFirstSampleMs = startCallMs;
 
-                byte[] pcm = new byte[32768];
-                long samples = 0;
-                MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
-                boolean eosSent = false, done = false;
-                while (!done) {
+                byte[] pcm = new byte[32768]; // leitura da v0.14 (perfeita)
+                byte[] silence = new byte[16384];
+                boolean offsetDone = false;
+                boolean eosSent = false;
+                long lastSyncLogMs = startCallMs;
+                int readErrors = 0;
+                while (!st.eos) {
                     if (systemAudioRunning) {
                         int n = ar.read(pcm, 0, pcm.length);
                         if (n > 0) {
+                            bytesRead += n;
+                            if (!offsetDone) {
+                                offsetDone = true;
+                                firstReadMs = SystemClock.elapsedRealtime();
+                                firstReadBytes = n;
+                                // Carimbo real do audio: quando a primeira
+                                // amostra capturada existiu no relogio do
+                                // aparelho (monotonico).
+                                long audioFirstMs = startCallMs;
+                                offsetSource = "hora da chamada startRecording";
+                                try {
+                                    android.media.AudioTimestamp ts =
+                                            new android.media.AudioTimestamp();
+                                    if (ar.getTimestamp(ts,
+                                            android.media.AudioTimestamp.TIMEBASE_MONOTONIC)
+                                            == AudioRecord.SUCCESS) {
+                                        long elapsedNow = SystemClock.elapsedRealtime();
+                                        long nanoNow = System.nanoTime();
+                                        long tsElapsedMs = elapsedNow
+                                                - (nanoNow - ts.nanoTime) / 1_000_000L;
+                                        audioFirstMs = tsElapsedMs
+                                                - ts.framePosition * 1000L / (long) AUDIO_SAMPLE_RATE;
+                                        offsetSource = "AudioRecord.getTimestamp framePosition="
+                                                + ts.framePosition;
+                                    }
+                                } catch (Exception e) {
+                                    Diag.log("audio sync: getTimestamp falhou, usando chamada", e);
+                                }
+                                // Referencia do video = primeiro quadro REAL,
+                                // nao a chamada de inicio. Na v0.17 a referencia
+                                // era videoStartMs, anterior a abertura da
+                                // captura de audio (~1,2 s no A06): esse tempo
+                                // de abertura virou silencio e atraso fixo.
+                                // O pts do quadro e o carimbo do audio vivem no
+                                // mesmo relogio monotonico, entao da pra por os
+                                // dois na mesma linha do tempo.
+                                if (encoderPath.startsWith("MediaCodec")) {
+                                    long waitUntil = SystemClock.elapsedRealtime() + 600;
+                                    while (seg.firstFramePtsUs < 0
+                                            && SystemClock.elapsedRealtime() < waitUntil) {
+                                        try { Thread.sleep(10); }
+                                        catch (InterruptedException ignored) { break; }
+                                    }
+                                }
+                                videoRefMs = videoStartMs;
+                                videoRefSource = "chamada de inicio (sem quadro)";
+                                if (seg.firstFramePtsUs > 0) {
+                                    long elapsedNow = SystemClock.elapsedRealtime();
+                                    long nanoNow = System.nanoTime();
+                                    long ptsElapsedMs = elapsedNow
+                                            - (nanoNow / 1_000_000L
+                                                    - seg.firstFramePtsUs / 1000L);
+                                    // Saneamento: quadro capturado antes do drain
+                                    // recebe-lo e perto do inicio do segmento.
+                                    if (ptsElapsedMs <= seg.firstFrameDrainMs + 50
+                                            && ptsElapsedMs >= seg.firstFrameDrainMs - 3000
+                                            && ptsElapsedMs >= videoStartMs - 2000) {
+                                        videoRefMs = ptsElapsedMs;
+                                        videoRefSource = "primeiro quadro pts monotonico";
+                                    } else if (seg.firstFrameDrainMs > 0) {
+                                        videoRefMs = seg.firstFrameDrainMs;
+                                        videoRefSource = "primeiro quadro no drain (pts fora da faixa: "
+                                                + ptsElapsedMs + ")";
+                                    }
+                                } else if (seg.firstFrameDrainMs > 0) {
+                                    videoRefMs = seg.firstFrameDrainMs;
+                                    videoRefSource = "primeiro quadro no drain";
+                                }
+                                rawOffsetUs = (audioFirstMs - videoRefMs) * 1000L;
+                                // Teto de seguranca: silencio provado no maximo
+                                // 1 s. Excesso nao vai pro merge (recriaria o
+                                // atraso); fica registrado no diagnostico.
+                                offsetUs = Math.max(-1_000_000L,
+                                        Math.min(rawOffsetUs - SYNC_COMPENSATION_US,
+                                                1_000_000L));
+                                Diag.log("audio sync: primeiro read bytes=" + n
+                                        + ", videoStartMs=" + videoStartMs
+                                        + ", aberturaCapturaMs=" + (startCallMs - videoStartMs)
+                                        + ", startCallMs=" + startCallMs
+                                        + ", firstReadMs=" + firstReadMs
+                                        + ", audioFirstMs=" + audioFirstMs
+                                        + " (" + offsetSource + ")"
+                                        + ", primeiroQuadroPtsUs=" + seg.firstFramePtsUs
+                                        + ", primeiroQuadroDrainMs=" + seg.firstFrameDrainMs
+                                        + ", videoRefMs=" + videoRefMs
+                                        + " (" + videoRefSource + ")"
+                                        + ", deslocamentoBrutoUs=" + rawOffsetUs
+                                        + ", compensacaoUs=" + SYNC_COMPENSATION_US
+                                        + ", deslocamentoAplicadoUs=" + offsetUs);
+                                if (offsetUs > 0) {
+                                    // Silencio fisico no inicio: alinhamento
+                                    // que nenhum player desfaz, so o provado
+                                    // (com teto de 1 s aplicado acima).
+                                    long silenceFrames = offsetUs * (long) AUDIO_SAMPLE_RATE / 1_000_000L;
+                                    long remain = silenceFrames * 4L;
+                                    silenceBytes = remain;
+                                    while (remain > 0) {
+                                        int chunk = (int) Math.min(remain, silence.length);
+                                        queueAudioPcm(codec, muxer, st, silence, 0, chunk,
+                                                counters);
+                                        remain -= chunk;
+                                    }
+                                    seg.audioOffsetUs = 0;
+                                } else if (offsetUs < 0) {
+                                    // Audio comecou antes do primeiro quadro:
+                                    // apara o inicio equivalente neste read.
+                                    long trim = Math.min(n,
+                                            (-offsetUs) * (long) AUDIO_SAMPLE_RATE / 1_000_000L * 4L);
+                                    trim -= trim % 4;
+                                    bytesTrimmed = trim;
+                                    seg.audioOffsetUs = 0;
+                                    if (trim > 0) {
+                                        System.arraycopy(pcm, (int) trim, pcm, 0,
+                                                (int) (n - trim));
+                                        n -= (int) trim;
+                                    }
+                                } else {
+                                    seg.audioOffsetUs = 0;
+                                }
+                            }
                             // Varredura amostrada (1 em 16) so pra
                             // detectar silencio: nao pesa no jogo.
                             for (int i = 0; i + 1 < n; i += 32) {
@@ -657,53 +891,77 @@ public class RecordService extends Service {
                                 int a = Math.abs(v);
                                 if (a > systemAudioMaxAmp) systemAudioMaxAmp = a;
                             }
-                            int off = 0;
-                            while (off < n) {
-                                int inIdx = codec.dequeueInputBuffer(10000);
-                                if (inIdx < 0) break;
-                                ByteBuffer in = codec.getInputBuffer(inIdx);
-                                in.clear();
-                                int chunk = Math.min(n - off, in.remaining());
-                                in.put(pcm, off, chunk);
-                                long ptsUs = samples * 1_000_000L / 44100 / 2;
-                                codec.queueInputBuffer(inIdx, 0, chunk, ptsUs, 0);
-                                samples += chunk / 2;
-                                off += chunk;
-                            }
+                            if (n > 0) queueAudioPcm(codec, muxer, st, pcm, 0, n, counters);
+                        } else if (n < 0) {
+                            if (++readErrors <= 3)
+                                Diag.log("audio sync: read retornou erro " + n);
+                            try { Thread.sleep(10); } catch (InterruptedException ignored) {}
                         }
                     } else if (!eosSent) {
                         int inIdx = codec.dequeueInputBuffer(10000);
                         if (inIdx >= 0) {
                             codec.queueInputBuffer(inIdx, 0, 0,
-                                    samples * 1_000_000L / 44100 / 2,
+                                    counters[2] * 1_000_000L / (long) AUDIO_SAMPLE_RATE,
                                     MediaCodec.BUFFER_FLAG_END_OF_STREAM);
                             eosSent = true;
+                        } else {
+                            drainAudioOutput(codec, muxer, st, 0);
                         }
                     }
-                    int outIdx;
-                    while ((outIdx = codec.dequeueOutputBuffer(info, eosSent ? 100000 : 0)) >= 0
-                            || outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                        if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                            track = muxer.addTrack(codec.getOutputFormat());
-                            muxer.start(); muxStarted = true;
-                            continue;
-                        }
-                        ByteBuffer outBuf = codec.getOutputBuffer(outIdx);
-                        if (muxStarted && info.size > 0
-                                && (info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
-                            outBuf.position(info.offset);
-                            outBuf.limit(info.offset + info.size);
-                            muxer.writeSampleData(track, outBuf, info);
-                        }
-                        boolean eos = (info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
-                        codec.releaseOutputBuffer(outIdx, false);
-                        if (eos) { done = true; break; }
+                    drainAudioOutput(codec, muxer, st, eosSent ? 100000 : 0);
+                    long nowMs = SystemClock.elapsedRealtime();
+                    if (offsetDone && nowMs - lastSyncLogMs >= 10000) {
+                        lastSyncLogMs = nowMs;
+                        long audioEndMs = counters[2] * 1000L / (long) AUDIO_SAMPLE_RATE;
+                        long expectedMs = nowMs - videoRefMs;
+                        Diag.log("audio sync: t=" + ((nowMs - videoRefMs) / 1000)
+                                + "s, bytesLidos=" + bytesRead
+                                + ", bytesEnfileirados=" + counters[0]
+                                + ", bytesDescartados=" + counters[1]
+                                + ", fimAudioMs=" + audioEndMs
+                                + ", relogioVideoMs=" + expectedMs
+                                + ", derivaMs=" + (audioEndMs - expectedMs)
+                                + " (negativo = latencia normal de captura)");
                     }
                 }
+                bytesQueued = counters[0];
+                bytesDiscarded = counters[1];
+                timelineFrames = counters[2];
                 seg.audioSilent = systemAudioMaxAmp == 0;
-                Diag.log("audio " + (audioMode == Prefs.AUDIO_MIC ? "microfone" : "sistema") + ": terminou, amplitude maxima=" + systemAudioMaxAmp
-                        + ", mudo=" + seg.audioSilent + ", deslocamento=" + seg.audioOffsetUs + " us");
-                try { if (muxStarted) muxer.stop(); } catch (Exception ignored) {}
+                seg.audioBytesRead = bytesRead;
+                seg.audioBytesQueued = bytesQueued;
+                seg.audioBytesDiscarded = bytesDiscarded;
+                seg.audioFirstPtsUs = st.firstOutPtsUs;
+                seg.audioLastPtsUs = st.lastOutPtsUs;
+                String summary = "modo=" + (audioMode == Prefs.AUDIO_MIC ? "microfone" : "sistema")
+                        + ", taxaAmostragemHz=" + AUDIO_SAMPLE_RATE
+                        + ", canais=" + AUDIO_CHANNELS
+                        + ", captura=PCM16 estereo, leitura32KB, prioridadePadrao (alimentacao v0.14)"
+                        + ", aacPerfil=LC, aacBitrate=" + AUDIO_BIT_RATE
+                        + ", reencodeNoMerge=nenhum (copia direta das amostras)"
+                        + ", formatoSaidaEncoder=" + st.outFormatDesc
+                        + ", compensacaoUs=" + SYNC_COMPENSATION_US
+                        + ", deslocamentoBrutoUs=" + rawOffsetUs
+                        + ", deslocamentoAplicadoUs=" + offsetUs
+                        + " (" + offsetSource + ")"
+                        + ", referenciaVideoMs=" + videoRefMs
+                        + " (" + videoRefSource + ")"
+                        + ", silencioInicialBytes=" + silenceBytes
+                        + ", aparadoInicioBytes=" + bytesTrimmed
+                        + ", deslocamentoMergeUs=" + seg.audioOffsetUs
+                        + ", bytesLidos=" + bytesRead
+                        + ", bytesEnfileirados=" + bytesQueued
+                        + ", bytesDescartados=" + bytesDiscarded
+                        + ", primeiroReadBytes=" + firstReadBytes
+                        + ", ptsInicialUs=" + st.firstOutPtsUs
+                        + ", ptsFinalUs=" + st.lastOutPtsUs
+                        + ", amostrasSaida=" + st.outSamples
+                        + ", amplitudeMaxima=" + systemAudioMaxAmp
+                        + ", mudo=" + seg.audioSilent;
+                lastAudioDiag = summary;
+                Diag.log("audio " + (audioMode == Prefs.AUDIO_MIC ? "microfone" : "sistema")
+                        + ": terminou, " + summary);
+                try { if (st.started) muxer.stop(); } catch (Exception ignored) {}
             } catch (Exception e) {
                 Diag.log("audio captura: falhou", e);
                 Log.e(TAG, "som do sistema falhou", e);
@@ -711,6 +969,12 @@ public class RecordService extends Service {
                         ? "Não consegui capturar o microfone; o vídeo foi gravado sem esse áudio."
                         : "Não consegui capturar o som do sistema; o vídeo foi gravado sem esse áudio.";
                 seg.audioSilent = true;
+                lastAudioDiag = "falhou: " + e.getClass().getSimpleName()
+                        + ": " + e.getMessage()
+                        + ", bytesLidos=" + bytesRead
+                        + ", bytesEnfileirados=" + counters[0]
+                        + ", bytesDescartados=" + counters[1]
+                        + ", deslocamentoUs=" + offsetUs;
             } finally {
                 try { if (ar != null) { ar.stop(); ar.release(); } } catch (Exception ignored) {}
                 try { if (codec != null) { codec.stop(); codec.release(); } } catch (Exception ignored) {}
@@ -720,6 +984,55 @@ public class RecordService extends Service {
         }, "frogg-system-audio");
         systemAudioThread.start();
     }
+
+    /** Enfileira PCM no encoder AAC sem descartar em silencio.
+     *  counters: [0]=bytes enfileirados, [1]=bytes descartados,
+     *  [2]=quadros na linha do tempo (inclui buraco de descarte). */
+    private void queueAudioPcm(MediaCodec codec, MediaMuxer muxer, AudioMuxState st,
+                               byte[] data, int off, int len, long[] counters) {
+        int pos = off;
+        int end = off + len;
+        long waitStartMs = 0;
+        while (pos < end) {
+            int inIdx = codec.dequeueInputBuffer(10000);
+            if (inIdx < 0) {
+                // Encoder cheio: drena a saida pra liberar buffer e
+                // espera. Antes (v0.14-v0.16) isto era break e o resto
+                // do bloco sumia sem contar no relogio.
+                drainAudioOutput(codec, muxer, st, 0);
+                if (waitStartMs == 0) waitStartMs = SystemClock.elapsedRealtime();
+                if (SystemClock.elapsedRealtime() - waitStartMs > 2000) {
+                    int discarded = end - pos;
+                    counters[1] += discarded;
+                    counters[2] += discarded / 4; // buraco vira silencio no pts
+                    Diag.log("audio sync: encoder sem buffer por mais de 2 s, "
+                            + "descartando " + discarded + " bytes com buraco no relogio "
+                            + "(sincronia preservada, total descartado=" + counters[1] + ")");
+                    return;
+                }
+                continue;
+            }
+            waitStartMs = 0;
+            ByteBuffer in = codec.getInputBuffer(inIdx);
+            in.clear();
+            int room = in.remaining();
+            room -= room % 4;
+            int chunk = Math.min(end - pos, room);
+            if (chunk <= 0) {
+                codec.queueInputBuffer(inIdx, 0, 0,
+                        counters[2] * 1_000_000L / (long) AUDIO_SAMPLE_RATE, 0);
+                drainAudioOutput(codec, muxer, st, 0);
+                continue;
+            }
+            in.put(data, pos, chunk);
+            long ptsUs = counters[2] * 1_000_000L / (long) AUDIO_SAMPLE_RATE;
+            codec.queueInputBuffer(inIdx, 0, chunk, ptsUs, 0);
+            counters[0] += chunk;
+            counters[2] += chunk / 4;
+            pos += chunk;
+        }
+    }
+
 
     private void stopSystemAudio(Seg seg) {
         if (!systemAudioRunning && systemAudioThread == null) return;
@@ -1253,6 +1566,8 @@ public class RecordService extends Service {
             MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
             boolean vDone = false, aDone = false;
             long lastA = -1;
+            long firstVPts = -1, firstAPtsRaw = -1, firstAPtsWritten = -1;
+            long lastVPts = -1, lastAPtsWritten = -1;
             long mergeTotal = video.length() + audio.length();
             long mergeWritten = 0;
             long baseDone = processDoneBytes;
@@ -1265,6 +1580,8 @@ public class RecordService extends Service {
                 if (!vDone && (aDone || vPts <= aPts)) {
                     int n = vex.readSampleData(buf, 0);
                     if (n < 0) { vDone = true; continue; }
+                    if (firstVPts < 0) firstVPts = vPts;
+                    lastVPts = vPts;
                     info.set(0, n, Math.max(0, vPts),
                             (vex.getSampleFlags() & MediaExtractor.SAMPLE_FLAG_SYNC) != 0
                                     ? MediaCodec.BUFFER_FLAG_KEY_FRAME : 0);
@@ -1276,7 +1593,10 @@ public class RecordService extends Service {
                 } else if (!aDone) {
                     int n = aex.readSampleData(buf, 0);
                     if (n < 0) { aDone = true; continue; }
+                    if (firstAPtsRaw < 0) firstAPtsRaw = aex.getSampleTime();
                     long pts = Math.max(lastA + 1, aPts);
+                    if (firstAPtsWritten < 0) firstAPtsWritten = pts;
+                    lastAPtsWritten = pts;
                     lastA = pts;
                     info.set(0, n, pts, 0);
                     muxer.writeSampleData(outA, buf, info);
@@ -1287,6 +1607,12 @@ public class RecordService extends Service {
                 }
             }
             muxer.stop();
+            Diag.log("merge sync: deslocamentoAudioUs=" + audioOffsetUs
+                    + ", primeiroVideoPtsUs=" + firstVPts
+                    + ", ultimoVideoPtsUs=" + lastVPts
+                    + ", primeiroAudioPtsBrutoUs=" + firstAPtsRaw
+                    + ", primeiroAudioPtsEscritoUs=" + firstAPtsWritten
+                    + ", ultimoAudioPtsEscritoUs=" + lastAPtsWritten);
             return true;
         } catch (Exception e) {
             Diag.log("processamento: merge falhou", e);

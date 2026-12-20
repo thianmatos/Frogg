@@ -17,7 +17,7 @@ javac -encoding UTF-8 -source 8 -target 8 -classpath "$AJAR" -d "$OUT/classes" $
 # Reaproveita a chave oficial já usada nos outros apps, sem copiar a senha pra cá
 eval "$(grep -E '^(KS|KS_PASS)=' "$HOME/workspace/android-build/corrida-samurai/build.sh")"
 mkdir -p "$HOME/workspace/your_files"
-OUT_APK="${OUT_APK:-$HOME/workspace/your_files/Frogg v0.16.apk}"
+OUT_APK="${OUT_APK:-$HOME/workspace/your_files/Frogg v0.20.apk}"
 "$BT/apksigner" sign --ks "$KS" --ks-pass "pass:$KS_PASS" --key-pass "pass:$KS_PASS" --out "$OUT_APK" "$OUT/app-aligned.apk"
 "$BT/apksigner" verify --print-certs "$OUT_APK" | head -3
 "$BT/aapt2" dump badging "$OUT_APK" | head -6
