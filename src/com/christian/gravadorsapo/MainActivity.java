@@ -752,6 +752,8 @@ public class MainActivity extends Activity {
         updateButton.setAlpha(buscando ? 0.55f : 1f);
         if (buscando) {
             updateButton.setText("Buscando atualização…");
+        } else if (pendingDownloadedApk() != null) {
+            updateButton.setText("Instalar atualização");
         } else if (!updateButtonResult.isEmpty()) {
             updateButton.setText(updateButtonResult);
         } else {
@@ -1074,22 +1076,10 @@ public class MainActivity extends Activity {
     }
 
     private void launchUpdateInstaller() {
-        try {
-            if (pendingUpdateFile == null || !pendingUpdateFile.exists()) return;
-            Uri uri = new Uri.Builder().scheme("content")
-                    .authority(getPackageName() + ".updatefiles")
-                    .appendPath(pendingUpdateFile.getName()).build();
-            Intent i = new Intent(Intent.ACTION_VIEW);
-            i.setDataAndType(uri, "application/vnd.android.package-archive");
-            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
-                    | Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivity(i);
-            // Mantem o pendente: cancelar o instalador nao obriga
-            // baixar de novo, o botao vira Instalar atualizacao.
-        } catch (Exception e) {
-            if (statusView != null)
-                statusView.setText("Não foi possível abrir o instalador. Toque em Instalar atualização pra tentar de novo.");
-        }
+        java.io.File f = pendingDownloadedApk();
+        if (f == null) { refreshUpdateButton(); return; }
+        refreshUpdateButton();
+        UpdateInstaller.install(this, f);
     }
 
     private void onRecordPressed() {
