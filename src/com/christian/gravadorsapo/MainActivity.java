@@ -46,6 +46,7 @@ import java.net.URL;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Tela principal: mascote sapo (claro/escuro segue o tema), cronômetro grande
@@ -65,6 +66,12 @@ public class MainActivity extends Activity {
     private ProgressBar processBar;
     private TextView processText;
     private TextView updateButton;
+    // Trava anti-loop (22/12/2026): um download de atualizacao por vez,
+    // nunca dois ao mesmo tempo, mesmo com toques repetidos.
+    private static final AtomicBoolean updateDownloading = new AtomicBoolean(false);
+    // Teto absoluto quando o tamanho esperado nao e conhecido. O Vexa
+    // tem menos de 1 MB; 5 MB ja e folga de sobra.
+    private static final long UPDATE_MAX_BYTES = 5L * 1024 * 1024;
     private File pendingUpdateFile;
     private String pendingUpdateUrl = "";
     private boolean aguardandoPermissaoInstalar = false;
@@ -105,6 +112,7 @@ public class MainActivity extends Activity {
             statusView.setText(tileMessage);
             Diag.log("painel: app aberto com aviso: " + tileMessage);
         }
+        cleanupUpdateCache();
         UpdateCheckReceiver.agendar(this);
         maybeSilentUpdateCheck();
         if (!splashShown && !autoStartPending) {
@@ -665,6 +673,27 @@ public class MainActivity extends Activity {
     private SharedPreferences prefs() { return Prefs.sp(this); }
     private String appVersion() { return UpdateCheckReceiver.versao(this); }
 
+    /** Limpeza na abertura (anti-loop 22/12/2026): apaga downloads
+     *  parciais (.part) e qualquer arquivo em cache/updates que nao
+     *  seja o APK pendente ja validado, e abandona sessoes velhas do
+     *  instalador. Assim nada de atualizacao acumula no celular. */
+    private void cleanupUpdateCache() {
+        try {
+            UpdateInstaller.abandonOwnSessions(this);
+            if (updateDownloading.get()) return; // download em andamento: nao mexer
+            File valid = pendingDownloadedApk();
+            File dir = new File(getCacheDir(), "updates");
+            File[] files = dir.listFiles();
+            if (files == null) return;
+            for (File x : files) {
+                if (valid != null && x.getAbsolutePath().equals(valid.getAbsolutePath()))
+                    continue;
+                try { if (x.delete()) Diag.log("atualizacao: limpeza apagou " + x.getName()); }
+                catch (Exception ignored) {}
+            }
+        } catch (Exception ignored) {}
+    }
+
     private void maybeSilentUpdateCheck() {
         long last = prefs().getLong("update_last_check", 0);
         pendingDownloadedApk();
@@ -966,7 +995,7 @@ public class MainActivity extends Activity {
         later.setOnClickListener(v -> dialog.dismiss());
         now.setOnClickListener(v -> {
             dialog.dismiss();
-            startUpdateDownload(url, assetName, ver);
+            startUpdateDownload(url, assetName, ver, size);
         });
         dialog.show();
     }
@@ -990,10 +1019,18 @@ public class MainActivity extends Activity {
     /** Download dentro do app, sem pagina estranha: progresso,
      *  cache proprio, tamanho conferido, instalador do Android. */
     private void startUpdateDownload(final String url, String assetName,
-                                     final String version) {
+                                     final String version, final long expectedSize) {
+        // Um download por vez: toque repetido nao abre outro.
+        if (!updateDownloading.compareAndSet(false, true)) {
+            Diag.log("atualizacao: download ja em andamento, novo pedido recusado");
+            if (statusView != null)
+                statusView.setText("A atualização já está baixando. Aguarde terminar.");
+            return;
+        }
         final String name = (assetName == null || assetName.isEmpty())
                 ? "Vexa.v" + version + ".apk" : assetName;
         pendingUpdateUrl = url;
+        try {
         final Dialog dialog = new Dialog(this);
         dialog.setCancelable(false);
         LinearLayout card = dialogCard(dialog);
@@ -1015,11 +1052,18 @@ public class MainActivity extends Activity {
         card.addView(bar, blp);
         dialog.show();
         new Thread(() -> {
+            File part = null;
+            HttpURLConnection c = null;
             try {
+                // Teto duro: tamanho esperado do GitHub, ou 5 MB se
+                // desconhecido. Passou do teto, aborta e apaga.
+                final long cap = expectedSize > 0 ? expectedSize : UPDATE_MAX_BYTES;
                 File dir = new File(getCacheDir(), "updates");
                 if (!dir.exists()) dir.mkdirs();
                 File out = new File(dir, name);
-                HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+                part = new File(dir, name + ".part");
+                try { part.delete(); } catch (Exception ignored) {}
+                c = (HttpURLConnection) new URL(url).openConnection();
                 c.setConnectTimeout(15000);
                 c.setReadTimeout(30000);
                 c.setInstanceFollowRedirects(true);
@@ -1027,12 +1071,19 @@ public class MainActivity extends Activity {
                 if (c.getResponseCode() != 200)
                     throw new Exception("HTTP " + c.getResponseCode());
                 long total = c.getContentLength();
+                if (total > cap)
+                    throw new Exception("tamanho anunciado " + total + " acima do teto " + cap);
                 InputStream in = c.getInputStream();
-                FileOutputStream fos = new FileOutputStream(out);
+                FileOutputStream fos = new FileOutputStream(part);
                 byte[] buf = new byte[65536];
                 long done = 0;
                 int n, lastPct = -1;
                 while ((n = in.read(buf)) > 0) {
+                    if (done + n > cap) {
+                        try { fos.close(); } catch (Exception ignored) {}
+                        try { in.close(); } catch (Exception ignored) {}
+                        throw new Exception("download passou do teto de " + cap + " bytes");
+                    }
                     fos.write(buf, 0, n);
                     done += n;
                     final int p = total > 0 ? (int) (done * 100 / total) : -1;
@@ -1048,8 +1099,14 @@ public class MainActivity extends Activity {
                 fos.close(); in.close();
                 if (total > 0 && done != total)
                     throw new Exception("tamanho " + done + "/" + total);
-                if (!apkCompativel(out))
+                if (expectedSize > 0 && done != expectedSize)
+                    throw new Exception("tamanho " + done + "/" + expectedSize);
+                if (!apkCompativel(part))
                     throw new Exception("arquivo incompativel");
+                try { out.delete(); } catch (Exception ignored) {}
+                if (!part.renameTo(out))
+                    throw new Exception("nao foi possivel guardar o APK baixado");
+                part = null;
                 pendingUpdateFile = out;
                 prefs().edit()
                         .putString("update_pending_version",
@@ -1065,14 +1122,23 @@ public class MainActivity extends Activity {
                     else requestInstallPermission();
                 });
             } catch (Exception e) {
+                Diag.log("atualizacao: download abortado (" + e.getMessage() + ")");
+                if (part != null) try { part.delete(); } catch (Exception ignored) {}
                 handler.post(() -> {
                     dialog.dismiss();
                     refreshUpdateButton();
                     if (statusView != null)
                         statusView.setText("Não foi possível baixar a atualização. Tente de novo pelo botão abaixo.");
                 });
+            } finally {
+                if (c != null) try { c.disconnect(); } catch (Exception ignored) {}
+                updateDownloading.set(false);
             }
         }, "vexa-update-download").start();
+        } catch (Exception e) {
+            updateDownloading.set(false);
+            Diag.log("atualizacao: nao foi possivel iniciar o download (" + e.getMessage() + ")");
+        }
     }
 
     private void launchUpdateInstaller() {
