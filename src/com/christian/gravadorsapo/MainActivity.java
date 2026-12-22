@@ -196,7 +196,8 @@ public class MainActivity extends Activity {
         ImageView nome = new ImageView(this);
         nome.setImageResource(dark ? R.drawable.nome_escuro : R.drawable.nome_claro);
         nome.setAdjustViewBounds(true);
-        LinearLayout.LayoutParams np = new LinearLayout.LayoutParams(dp(230), LinearLayout.LayoutParams.WRAP_CONTENT);
+        // Mesma proporcao da abertura do Nexo: escrita 150dp, menor que o mascote.
+        LinearLayout.LayoutParams np = new LinearLayout.LayoutParams(dp(150), LinearLayout.LayoutParams.WRAP_CONTENT);
         np.gravity = Gravity.CENTER_HORIZONTAL;
         np.setMargins(0, dp(6), 0, 0);
         col.addView(nome, np);
@@ -381,7 +382,7 @@ public class MainActivity extends Activity {
         lastView.setPadding(dp(8), dp(22), dp(8), 0);
         root.addView(lastView);
 
-        TextView credit = text("Vexa v0.22 · By @thianmatos", 12, muted, false);
+        TextView credit = text("Vexa v0.23 · By @thianmatos", 12, muted, false);
         credit.setGravity(Gravity.CENTER);
         credit.setPadding(0, dp(10), 0, 0);
         root.addView(credit);

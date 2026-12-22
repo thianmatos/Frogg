@@ -43,6 +43,8 @@ Baixando uma versão de fora, você pode estar instalando uma cópia alterada. S
 
 ## Versões
 
+- v0.23: escrita Vexa da tela de abertura reduzida para a mesma proporção do Nexo, menor que o sapo.
+- v0.22: sapo do topo reduzido para o tamanho do lobo do Nexo, com a escrita Vexa embaixo.
 - v0.21: o Frogg agora se chama **Vexa**. Nome novo no app, no painel rápido, nas notificações, na pasta Movies/Vexa e nos arquivos Vexa_data_hora.mp4, com a escrita Vexa do autor na abertura (claro e escuro). Mesmo aplicativo, mesmo pacote e mesma assinatura: atualiza por cima sem desinstalar e sem perder as escolhas. Repositório renomeado para thianmatos/Vexa; o atualizador dentro do app aponta pro endereço novo.
 
 - v0.20: correção do atraso e da qualidade do áudio do som do sistema. Alimentação de áudio restaurada como na v0.14 (leitura de 32 KB, prioridade padrão), nunca descarta amostra em silêncio, deslocamento medido até o primeiro quadro real do vídeo com silêncio físico no começo. Aprovado em campo na v0.19-teste (qualidade melhorou bastante, sincronia perfeita). Sem botão de diagnóstico, como na v0.14; Buscar atualizações é o último botão.
