@@ -204,13 +204,13 @@ public class MainActivity extends Activity {
 
         // Credito na base da abertura, perto da barra de gestos,
         // nao logo abaixo dos PNGs do mascote e do nome.
-        TextView credit = text("By @thianmatos", 13, muted, false);
-        credit.setGravity(Gravity.CENTER);
-        FrameLayout.LayoutParams cp = new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
+        ImageView credit = new ImageView(this);
+        credit.setImageResource(dark ? R.drawable.logo_thianmatos_escuro : R.drawable.logo_thianmatos_claro);
+        credit.setAdjustViewBounds(true);
+        FrameLayout.LayoutParams cp = new FrameLayout.LayoutParams(dp(92),
                 FrameLayout.LayoutParams.WRAP_CONTENT);
         cp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
-        cp.setMargins(0, 0, 0, dp(28));
+        cp.setMargins(0, 0, 0, dp(24));
         frame.addView(credit, cp);
 
         mascot.setAlpha(0f); mascot.setScaleX(0.82f); mascot.setScaleY(0.82f);
@@ -382,7 +382,7 @@ public class MainActivity extends Activity {
         lastView.setPadding(dp(8), dp(22), dp(8), 0);
         root.addView(lastView);
 
-        TextView credit = text("Vexa v0.23 · By @thianmatos", 12, muted, false);
+        TextView credit = text("Vexa v0.24 · By @thianmatos", 12, muted, false);
         credit.setGravity(Gravity.CENTER);
         credit.setPadding(0, dp(10), 0, 0);
         root.addView(credit);
