@@ -17,7 +17,11 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.drawable.BitmapDrawable;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.media.projection.MediaProjectionManager;
@@ -197,28 +201,39 @@ public class MainActivity extends Activity {
         frame.addView(col, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
-        ImageView mascot = new ImageView(this);
-        mascot.setImageResource(dark ? R.drawable.mascote_escuro : R.drawable.mascote_claro);
-        mascot.setAdjustViewBounds(true);
-        LinearLayout.LayoutParams mp = new LinearLayout.LayoutParams(dp(200), dp(200));
+        // Tamanho visual normal, igual ao celular (mesmo sistema do
+        // Nexo v0.29). Em paisagem baixa, encolhe so o necessario para
+        // nao sobrepor o logo de baixo; nunca cresce em tablet/TV.
+        // Quem se adapta a tela e a resolucao do PNG (artImage),
+        // nao o tamanho na tela.
+        DisplayMetrics dm = getResources().getDisplayMetrics();
+        float widthDp = dm.widthPixels / dm.density;
+        float heightDp = dm.heightPixels / dm.density;
+        float fit = Math.min(1f, Math.min((widthDp - 48f) / 200f,
+                (heightDp - 32f) / 395f));
+        fit = Math.max(0.55f, fit);
+        int splashMascotDp = Math.round(200 * fit);
+        ImageView mascot = artImage(dark ? R.drawable.mascote_escuro : R.drawable.mascote_claro,
+                splashMascotDp, splashMascotDp);
+        LinearLayout.LayoutParams mp = new LinearLayout.LayoutParams(dp(splashMascotDp), dp(splashMascotDp));
         mp.gravity = Gravity.CENTER_HORIZONTAL;
         col.addView(mascot, mp);
 
-        ImageView nome = new ImageView(this);
-        nome.setImageResource(dark ? R.drawable.nome_escuro : R.drawable.nome_claro);
-        nome.setAdjustViewBounds(true);
+        int splashNomeDp = Math.round(150 * fit);
+        ImageView nome = artImage(dark ? R.drawable.nome_escuro : R.drawable.nome_claro,
+                splashNomeDp, 0);
         // Mesma proporcao da abertura do Nexo: escrita 150dp, menor que o mascote.
-        LinearLayout.LayoutParams np = new LinearLayout.LayoutParams(dp(150), LinearLayout.LayoutParams.WRAP_CONTENT);
+        LinearLayout.LayoutParams np = new LinearLayout.LayoutParams(dp(splashNomeDp), LinearLayout.LayoutParams.WRAP_CONTENT);
         np.gravity = Gravity.CENTER_HORIZONTAL;
         np.setMargins(0, dp(6), 0, 0);
         col.addView(nome, np);
 
         // Credito na base da abertura, perto da barra de gestos,
         // nao logo abaixo dos PNGs do mascote e do nome.
-        ImageView credit = new ImageView(this);
-        credit.setImageResource(dark ? R.drawable.logo_thianmatos_escuro : R.drawable.logo_thianmatos_claro);
-        credit.setAdjustViewBounds(true);
-        FrameLayout.LayoutParams cp = new FrameLayout.LayoutParams(dp(92),
+        int creditDp = Math.round(92 * fit);
+        ImageView credit = artImage(dark ? R.drawable.logo_thianmatos_escuro : R.drawable.logo_thianmatos_claro,
+                creditDp, 0);
+        FrameLayout.LayoutParams cp = new FrameLayout.LayoutParams(dp(creditDp),
                 FrameLayout.LayoutParams.WRAP_CONTENT);
         cp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
         cp.setMargins(0, 0, 0, dp(24));
@@ -249,6 +264,54 @@ public class MainActivity extends Activity {
         return Math.round(v * getResources().getDisplayMetrics().density);
     }
 
+    /** Arte exata do Christian, reamostrada para os pixels reais da tela
+     *  (mesmo sistema do Nexo v0.29). Os PNGs ficam em drawable-nodpi
+     *  para o Android nao aplicar uma escala de densidade generica;
+     *  aqui decodificamos sem escala e reduzimos em etapas (ou
+     *  ampliamos com filtro) ate o tamanho final em pixels deste
+     *  aparelho (celular, tablet ou TV). Isso evita o serrilhado de
+     *  deixar o ImageView/GPU esticar a imagem original. O tamanho
+     *  visual em dp continua normal e fixo; so a resolucao muda. */
+    private ImageView artImage(int resId, int widthDp, int heightDp) {
+        ImageView iv = new ImageView(this);
+        iv.setAdjustViewBounds(true);
+        iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        int targetW = Math.max(1, dp(widthDp));
+        int targetH = heightDp > 0 ? Math.max(1, dp(heightDp)) : 0;
+        try {
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inScaled = false;
+            Bitmap src = BitmapFactory.decodeResource(getResources(), resId, opts);
+            if (src == null) { iv.setImageResource(resId); return iv; }
+            float ratio = Math.min((float) targetW / src.getWidth(),
+                    targetH > 0 ? (float) targetH / src.getHeight()
+                            : (float) targetW / src.getWidth());
+            int outW = Math.max(1, Math.round(src.getWidth() * ratio));
+            int outH = Math.max(1, Math.round(src.getHeight() * ratio));
+            Bitmap cur = src;
+            // Reducao em etapas: cada passo no maximo metade, com filtro.
+            while (cur.getWidth() > outW * 2 || cur.getHeight() > outH * 2) {
+                int nextW = Math.max(outW, cur.getWidth() / 2);
+                int nextH = Math.max(outH, cur.getHeight() / 2);
+                Bitmap next = Bitmap.createScaledBitmap(cur, nextW, nextH, true);
+                if (cur != src) cur.recycle();
+                cur = next;
+            }
+            Bitmap scaled = (cur.getWidth() == outW && cur.getHeight() == outH)
+                    ? cur : Bitmap.createScaledBitmap(cur, outW, outH, true);
+            if (scaled != cur && cur != src) cur.recycle();
+            scaled.setDensity(getResources().getDisplayMetrics().densityDpi);
+            BitmapDrawable drawable = new BitmapDrawable(getResources(), scaled);
+            drawable.setFilterBitmap(true);
+            drawable.setAntiAlias(true);
+            drawable.getPaint().setFlags(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG | Paint.DITHER_FLAG);
+            iv.setImageDrawable(drawable);
+        } catch (Exception e) {
+            iv.setImageResource(resId);
+        }
+        return iv;
+    }
+
     private GradientDrawable rounded(int color, int radiusDp) {
         GradientDrawable g = new GradientDrawable();
         g.setColor(color);
@@ -274,15 +337,13 @@ public class MainActivity extends Activity {
         root.setPadding(dp(24), dp(28), dp(24), dp(28));
         scroll.addView(root);
 
-        ImageView mascot = new ImageView(this);
-        mascot.setImageResource(dark ? R.drawable.mascote_escuro : R.drawable.mascote_claro);
-        mascot.setAdjustViewBounds(true);
+        ImageView mascot = artImage(dark ? R.drawable.mascote_escuro : R.drawable.mascote_claro,
+                150, 150);
         // Mesmo topo do Nexo: mascote 150dp e escrita (PNG dele) embaixo, menor.
         root.addView(mascot, new LinearLayout.LayoutParams(dp(150), dp(150)));
 
-        ImageView nome = new ImageView(this);
-        nome.setImageResource(dark ? R.drawable.nome_escuro : R.drawable.nome_claro);
-        nome.setAdjustViewBounds(true);
+        ImageView nome = artImage(dark ? R.drawable.nome_escuro : R.drawable.nome_claro,
+                120, 0);
         LinearLayout.LayoutParams np = new LinearLayout.LayoutParams(dp(120),
                 LinearLayout.LayoutParams.WRAP_CONTENT);
         np.setMargins(0, dp(2), 0, dp(4));
@@ -604,10 +665,8 @@ public class MainActivity extends Activity {
     }
 
     private void addDialogFrog(LinearLayout card) {
-        ImageView frog = new ImageView(this);
-        frog.setImageResource(dark ? R.drawable.mascote_escuro
-                : R.drawable.mascote_claro);
-        frog.setAdjustViewBounds(true);
+        ImageView frog = artImage(dark ? R.drawable.mascote_escuro
+                : R.drawable.mascote_claro, 130, 130);
         LinearLayout.LayoutParams fp = new LinearLayout.LayoutParams(dp(130), dp(130));
         fp.gravity = Gravity.CENTER_HORIZONTAL;
         card.addView(frog, fp);

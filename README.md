@@ -43,6 +43,8 @@ Baixando uma versão de fora, você pode estar instalando uma cópia alterada. S
 
 ## Versões
 
+- v0.30: sistema de PNG do Nexo v0.29. Sapo, escrita Vexa e logo @thianmatos mantêm o tamanho visual normal em qualquer aparelho; o que se adapta à tela do celular, tablet ou TV é só a resolução em pixels das imagens, reamostradas com filtro até o tamanho final de cada tela, sem serrilhar e sem redesenhar a arte. Em paisagem com pouca altura, a abertura encolhe só o necessário pra não sobrepor o logo de baixo.
+
 - v0.29: notificação de resultado da atualização. Ao concluir a instalação, o Android mostra "Atualização concluída" com a nova versão (toque abre o Vexa), mesmo sem abrir o app depois de atualizar. Se o download ou a instalação falhar, ou a instalação for cancelada, mostra "Atualização mal sucedida" e o APK baixado continua guardado pra tentar de novo. Nunca as duas juntas.
 
 - v0.23: escrita Vexa da tela de abertura reduzida para a mesma proporção do Nexo, menor que o sapo.
