@@ -31,6 +31,7 @@ public class UpdateInstallReceiver extends BroadcastReceiver {
         }
         UpdateInstaller.clearInstalling();
         if (status == PackageInstaller.STATUS_SUCCESS) {
+            UpdateNotifier.onUpdateCompleted(ctx);
             ctx.getSharedPreferences("gravador_sapo", Context.MODE_PRIVATE).edit()
                     .remove("update_pending_version").remove("update_pending_name")
                     .remove("update_pending_url").remove("update_install_error").apply();
@@ -45,6 +46,7 @@ public class UpdateInstallReceiver extends BroadcastReceiver {
                 : "Não foi possível instalar a atualização"
                         + (detail == null || detail.isEmpty() ? "" : " (" + detail + ")")
                         + ". Ela continua baixada: toque em Instalar atualização pra tentar de novo.";
-        UpdateInstaller.fail(ctx, msg);
+        UpdateInstaller.fail(ctx, msg,
+                status == PackageInstaller.STATUS_FAILURE_ABORTED);
     }
 }

@@ -25,7 +25,7 @@ O custo dele é armazenamento. Pra manter essa qualidade, ele usa espaço tempor
 - Barra de progresso mostra o processamento do vídeo ao salvar (juntar áudio, validar e mandar pra galeria)
 - Botão no painel rápido do Android pra ligar e desligar a gravação
 - Tema claro, escuro ou seguindo o sistema, com o sapo trocando junto
-- Atualização dentro do app: ele busca no GitHub uma vez por dia e o botão Buscar atualizações baixa e instala sem sair do Vexa
+- Atualização dentro do app: ele busca no GitHub uma vez por dia e o botão Buscar atualizações baixa e instala sem sair do Vexa. Quando termina, chega a notificação "Atualização concluída" com a nova versão; se o download ou a instalação falhar, ou a instalação for cancelada, chega "Atualização mal sucedida" e dá pra tentar de novo pelo app
 - A gravação continua em segundo plano até a pessoa parar, inclusive ao girar o celular
 
 ## Limites honestos
@@ -42,6 +42,8 @@ Sempre baixe o Vexa pela página oficial: https://github.com/thianmatos/Vexa/rel
 Baixando uma versão de fora, você pode estar instalando uma cópia alterada. Se alguém te mandou o APK por fora, apague e baixe do oficial.
 
 ## Versões
+
+- v0.29: notificação de resultado da atualização. Ao concluir a instalação, o Android mostra "Atualização concluída" com a nova versão (toque abre o Vexa), mesmo sem abrir o app depois de atualizar. Se o download ou a instalação falhar, ou a instalação for cancelada, mostra "Atualização mal sucedida" e o APK baixado continua guardado pra tentar de novo. Nunca as duas juntas.
 
 - v0.23: escrita Vexa da tela de abertura reduzida para a mesma proporção do Nexo, menor que o sapo.
 - v0.22: sapo do topo reduzido para o tamanho do lobo do Nexo, com a escrita Vexa embaixo.

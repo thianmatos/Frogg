@@ -50,6 +50,12 @@ public class UpdateCheckReceiver extends BroadcastReceiver {
     }
 
     @Override public void onReceive(final Context ctx, Intent intent) {
+        // Pacote substituido = atualizacao instalada (este receiver
+        // ja roda com o codigo novo): avisa "Atualizacao concluida"
+        // na hora, sem precisar abrir o app.
+        if (intent != null
+                && Intent.ACTION_MY_PACKAGE_REPLACED.equals(intent.getAction()))
+            UpdateNotifier.onUpdateCompleted(ctx);
         agendar(ctx);
         final PendingResult pendente = goAsync();
         new Thread(() -> {

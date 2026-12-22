@@ -72,6 +72,15 @@ public final class UpdateInstaller {
             return;
         }
         prefs(app).edit().putLong(PREF_LAST_ATTEMPT, now).apply();
+        // Flag da versao alvo gravada de forma sincrona antes de
+        // instalar: o processo pode morrer na troca do pacote e e
+        // ela (com o MY_PACKAGE_REPLACED) que garante o aviso de
+        // "Atualizacao concluida" uma unica vez.
+        String alvo = UpdateNotifier.versionFromApkName(
+                apk == null ? "" : apk.getName());
+        if (alvo.isEmpty())
+            alvo = prefs(app).getString("update_pending_version", "");
+        UpdateNotifier.markInstallStarting(app, alvo);
         new Thread(new Runnable() {
             @Override public void run() {
                 PackageInstaller.Session session = null;
@@ -130,10 +139,16 @@ public final class UpdateInstaller {
         });
     }
 
-    static void fail(Context ctx, String msg) {
+    static void fail(Context ctx, String msg) { fail(ctx, msg, false); }
+
+    static void fail(Context ctx, String msg, boolean cancelled) {
         try {
             prefs(ctx).edit().putString("update_install_error", msg).apply();
         } catch (Exception ignored) {}
+        // Aviso "Atualizacao mal sucedida" (e limpa a flag de
+        // conclusao). O APK baixado continua guardado pra tentar
+        // de novo pelo botao Instalar atualizacao.
+        UpdateNotifier.onUpdateFailed(ctx, cancelled);
         toast(ctx.getApplicationContext(), msg);
     }
 }

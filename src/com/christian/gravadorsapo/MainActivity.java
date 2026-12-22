@@ -112,6 +112,9 @@ public class MainActivity extends Activity {
             statusView.setText(tileMessage);
             Diag.log("painel: app aberto com aviso: " + tileMessage);
         }
+        // Aviso de atualizacao concluida se o broadcast se perdeu
+        // ou ficou pendente por falta de permissao.
+        UpdateNotifier.onLaunch(this);
         cleanupUpdateCache();
         UpdateCheckReceiver.agendar(this);
         maybeSilentUpdateCheck();
@@ -1123,6 +1126,7 @@ public class MainActivity extends Activity {
                 });
             } catch (Exception e) {
                 Diag.log("atualizacao: download abortado (" + e.getMessage() + ")");
+                UpdateNotifier.onUpdateFailed(MainActivity.this, false);
                 if (part != null) try { part.delete(); } catch (Exception ignored) {}
                 handler.post(() -> {
                     dialog.dismiss();
@@ -1138,6 +1142,7 @@ public class MainActivity extends Activity {
         } catch (Exception e) {
             updateDownloading.set(false);
             Diag.log("atualizacao: nao foi possivel iniciar o download (" + e.getMessage() + ")");
+            UpdateNotifier.onUpdateFailed(this, false);
         }
     }
 
