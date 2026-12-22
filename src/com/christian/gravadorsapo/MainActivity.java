@@ -265,8 +265,16 @@ public class MainActivity extends Activity {
         ImageView mascot = new ImageView(this);
         mascot.setImageResource(dark ? R.drawable.mascote_escuro : R.drawable.mascote_claro);
         mascot.setAdjustViewBounds(true);
-        LinearLayout.LayoutParams mp = new LinearLayout.LayoutParams(dp(210), dp(210));
-        root.addView(mascot, mp);
+        // Mesmo topo do Nexo: mascote 150dp e escrita (PNG dele) embaixo, menor.
+        root.addView(mascot, new LinearLayout.LayoutParams(dp(150), dp(150)));
+
+        ImageView nome = new ImageView(this);
+        nome.setImageResource(dark ? R.drawable.nome_escuro : R.drawable.nome_claro);
+        nome.setAdjustViewBounds(true);
+        LinearLayout.LayoutParams np = new LinearLayout.LayoutParams(dp(120),
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        np.setMargins(0, dp(2), 0, dp(4));
+        root.addView(nome, np);
 
         timerView = text("00:00", 64, fg, true);
         timerView.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
@@ -373,7 +381,7 @@ public class MainActivity extends Activity {
         lastView.setPadding(dp(8), dp(22), dp(8), 0);
         root.addView(lastView);
 
-        TextView credit = text("Vexa v0.21 · By @thianmatos", 12, muted, false);
+        TextView credit = text("Vexa v0.22 · By @thianmatos", 12, muted, false);
         credit.setGravity(Gravity.CENTER);
         credit.setPadding(0, dp(10), 0, 0);
         root.addView(credit);
