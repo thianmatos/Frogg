@@ -8,6 +8,9 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.media.AudioAttributes;
+import android.media.RingtoneManager;
+import android.net.Uri;
 import android.os.Build;
 
 import java.util.regex.Matcher;
@@ -33,7 +36,17 @@ import java.util.regex.Pattern;
 final class UpdateNotifier {
     private UpdateNotifier() {}
 
-    private static final String CANAL = "vexa_atualizacao";
+    // Canal NOVO e versionado, so pro resultado (concluida/mal
+    // sucedida): o canal antigo "vexa_atualizacao" nasceu
+    // IMPORTANCE_DEFAULT (so cortina, sem flutuar) e importancia
+    // de canal ja criado e imutavel pelo app -- recriar com o
+    // mesmo id nao sobe. O antigo continua existindo pro aviso
+    // discreto "vX disponivel" (UpdateCheckReceiver), que nao
+    // deve flutuar. Este nasce IMPORTANCE_HIGH = heads-up
+    // flutuando na tela + som/vibracao, respeitando o que a
+    // pessoa mudar depois nas configuracoes (nunca recriamos
+    // por cima da escolha dela) e o Nao Perturbe.
+    private static final String CANAL = "vexa_atualizacao_resultado_v2";
     // Mesmo id pro sucesso e pra falha: nunca os dois na tela.
     private static final int NOTIF_ID = 31075;
     private static final int NOTIF_AVAIL_ID = 31073; // "vX disponivel"
@@ -79,7 +92,7 @@ final class UpdateNotifier {
         String texto = cancelled
                 ? "A instalação foi cancelada. Toque para abrir o Vexa e tentar de novo quando quiser."
                 : "Não foi possível concluir a atualização. Toque para abrir o Vexa e tentar de novo.";
-        post(ctx, "Atualização mal sucedida", texto);
+        post(ctx, "Atualização mal sucedida", texto, Notification.CATEGORY_ERROR);
     }
 
     /** MY_PACKAGE_REPLACED ou STATUS_SUCCESS do instalador: a nova
@@ -103,7 +116,8 @@ final class UpdateNotifier {
                 return;
             }
             boolean posted = post(ctx, "Atualização concluída",
-                    "Vexa atualizado para a v" + cur + ". Toque para abrir.");
+                    "Vexa atualizado para a v" + cur + ". Toque para abrir.",
+                    Notification.CATEGORY_STATUS);
             SharedPreferences.Editor e = p.edit()
                     .remove(PREF_TARGET)
                     .putString(PREF_LAST_SEEN, cur);
@@ -158,14 +172,16 @@ final class UpdateNotifier {
                 // A pessoa ja esta no app: se nao der pra notificar
                 // (sem permissao), nao fica pendente pra depois.
                 if (post(ctx, "Atualização concluída",
-                        "Vexa atualizado para a v" + cur + ". Toque para abrir."))
+                        "Vexa atualizado para a v" + cur + ". Toque para abrir.",
+                        Notification.CATEGORY_STATUS))
                     e.putString(PREF_NOTIFIED, cur);
             }
             e.commit();
         } catch (Exception ignored) {}
     }
 
-    private static boolean post(Context ctx, String titulo, String texto) {
+    private static boolean post(Context ctx, String titulo, String texto,
+            String categoria) {
         try {
             if (Build.VERSION.SDK_INT >= 33 && ctx.checkSelfPermission(
                     "android.permission.POST_NOTIFICATIONS")
@@ -176,9 +192,28 @@ final class UpdateNotifier {
             if (nm == null || !nm.areNotificationsEnabled()) return false;
             if (Build.VERSION.SDK_INT >= 26
                     && nm.getNotificationChannel(CANAL) == null) {
-                nm.createNotificationChannel(new NotificationChannel(
-                        CANAL, "Atualização Vexa",
-                        NotificationManager.IMPORTANCE_DEFAULT));
+                NotificationChannel canal = new NotificationChannel(
+                        CANAL, "Resultado da atualização",
+                        NotificationManager.IMPORTANCE_HIGH);
+                canal.setDescription("Aviso flutuante de "
+                        + "\"Atualização concluída\" ou "
+                        + "\"Atualização mal sucedida\".");
+                // Som + vibracao padrao: em varios aparelhos
+                // (incl. Samsung) e o que garante o heads-up
+                // flutuar, nao so ficar na cortina.
+                Uri som = RingtoneManager.getDefaultUri(
+                        RingtoneManager.TYPE_NOTIFICATION);
+                if (som != null) // sem som padrao, nao silencia o canal
+                    canal.setSound(som, new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                            .setContentType(
+                                    AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build());
+                canal.enableVibration(true);
+                canal.setShowBadge(true);
+                canal.setLockscreenVisibility(
+                        Notification.VISIBILITY_PUBLIC);
+                nm.createNotificationChannel(canal);
             }
             Intent abrir = new Intent(ctx, MainActivity.class);
             abrir.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK
@@ -195,8 +230,25 @@ final class UpdateNotifier {
                     .setContentText(texto)
                     .setStyle(new Notification.BigTextStyle().bigText(texto))
                     .setContentIntent(pi)
-                    .setAutoCancel(true);
+                    .setAutoCancel(true)
+                    // Heads-up de verdade, sem fullScreenIntent
+                    // (que e pra chamada/alarme e o Android
+                    // restringe): prioridade alta + categoria
+                    // certa + alerta sempre (nunca silencioso).
+                    .setPriority(Notification.PRIORITY_HIGH)
+                    .setCategory(categoria)
+                    .setVisibility(Notification.VISIBILITY_PUBLIC)
+                    .setDefaults(Notification.DEFAULT_SOUND
+                            | Notification.DEFAULT_VIBRATE
+                            | Notification.DEFAULT_LIGHTS)
+                    .setOnlyAlertOnce(false)
+                    .setWhen(System.currentTimeMillis())
+                    .setShowWhen(true);
             nm.cancel(NOTIF_AVAIL_ID); // "disponivel" ja nao faz sentido
+            // Cancela um resultado anterior ainda na cortina pra
+            // este entrar como notificacao nova e flutuar de
+            // novo, em vez de so atualizar a antiga em silencio.
+            nm.cancel(NOTIF_ID);
             nm.notify(NOTIF_ID, b.build());
             return true;
         } catch (Exception ignored) {

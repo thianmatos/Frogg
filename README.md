@@ -25,7 +25,7 @@ O custo dele é armazenamento. Pra manter essa qualidade, ele usa espaço tempor
 - Barra de progresso mostra o processamento do vídeo ao salvar (juntar áudio, validar e mandar pra galeria)
 - Botão no painel rápido do Android pra ligar e desligar a gravação
 - Tema claro, escuro ou seguindo o sistema, com o sapo trocando junto
-- Atualização dentro do app: ele busca no GitHub uma vez por dia e o botão Buscar atualizações baixa e instala sem sair do Vexa. Quando termina, chega a notificação "Atualização concluída" com a nova versão; se o download ou a instalação falhar, ou a instalação for cancelada, chega "Atualização mal sucedida" e dá pra tentar de novo pelo app
+- Atualização dentro do app: ele busca no GitHub uma vez por dia e o botão Buscar atualizações baixa e instala sem sair do Vexa. Quando termina, chega a notificação flutuante (heads-up, por cima da tela, não só na cortina) "Atualização concluída" com a nova versão; se o download ou a instalação falhar, ou a instalação for cancelada, chega flutuando "Atualização mal sucedida" e dá pra tentar de novo pelo app
 - A gravação continua em segundo plano até a pessoa parar, inclusive ao girar o celular
 
 ## Limites honestos
@@ -42,6 +42,8 @@ Sempre baixe o Vexa pela página oficial: https://github.com/thianmatos/Vexa/rel
 Baixando uma versão de fora, você pode estar instalando uma cópia alterada. Se alguém te mandou o APK por fora, apague e baixe do oficial.
 
 ## Versões
+
+- v0.31: "Atualização concluída" e "Atualização mal sucedida" agora flutuam na tela (heads-up, com som e vibração), não ficam só na cortina de notificações. Canal de notificação novo e próprio pro resultado, em importância alta; o aviso discreto "versão disponível" continua sem flutuar. Se a pessoa baixar a importância desse canal nas configurações, ou estiver no Não Perturbe, o Android respeita isso e o aviso volta a ficar só na cortina. Gravação e áudio sem mudanças.
 
 - v0.30: sistema de PNG do Nexo v0.29. Sapo, escrita Vexa e logo @thianmatos mantêm o tamanho visual normal em qualquer aparelho; o que se adapta à tela do celular, tablet ou TV é só a resolução em pixels das imagens, reamostradas com filtro até o tamanho final de cada tela, sem serrilhar e sem redesenhar a arte. Em paisagem com pouca altura, a abertura encolhe só o necessário pra não sobrepor o logo de baixo.
 
