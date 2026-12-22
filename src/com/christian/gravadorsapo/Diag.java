@@ -14,7 +14,7 @@ import java.util.Date;
 import java.util.Locale;
 
 /**
- * Registro interno do Frogg: grava o que ocorre no app num arquivo
+ * Registro interno do Vexa: grava o que ocorre no app num arquivo
  * interno (sem senhas, sem conteudo da tela, sem audio, sem dados
  * pessoais). Sem botao de diagnostico na tela (removido na v0.20,
  * como na v0.14).
@@ -34,7 +34,7 @@ final class Diag {
     private static File logFile() {
         File dir = new File(app.getFilesDir(), "diagnostico");
         if (!dir.exists()) dir.mkdirs();
-        return new File(dir, "frogg.log");
+        return new File(dir, "vexa.log");
     }
 
     static synchronized void log(String msg) {

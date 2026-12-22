@@ -56,10 +56,10 @@ import java.util.Locale;
  * MediaCodec Surface com limite de quadros ao encoder e ajustes de
  * tempo real; MediaRecorder fica como fallback se o encoder recusar.
  * O arquivo temporário só some depois que o vídeo final é validado e salvo
- * na galeria (Movies/Frogg). Teto em GB para automaticamente.
+ * na galeria (Movies/Vexa). Teto em GB para automaticamente.
  */
 public class RecordService extends Service {
-    private static final String TAG = "Frogg";
+    private static final String TAG = "Vexa";
     static final String ACTION_START = "com.christian.gravadorsapo.START";
     static final String ACTION_STOP = "com.christian.gravadorsapo.STOP";
 
@@ -219,7 +219,7 @@ public class RecordService extends Service {
         Thread.setDefaultUncaughtExceptionHandler((t, e) -> {
             try {
                 Diag.log("app: falha nao tratada na thread " + t.getName(), e);
-                status = "O Frogg encontrou um erro e parou: " + e.getMessage();
+                status = "O Vexa encontrou um erro e parou: " + e.getMessage();
                 starting = false;
             } catch (Exception ignored) {}
             if (prev != null) prev.uncaughtException(t, e);
@@ -304,7 +304,7 @@ public class RecordService extends Service {
                 }
             }, handler);
 
-            baseName = "Frogg_" + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
+            baseName = "Vexa_" + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
             segmentIndex = 0;
             segments.clear();
             Diag.log("servico: projecao obtida, iniciando segmento");
@@ -449,7 +449,7 @@ public class RecordService extends Service {
                         MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
                 if (virtualDisplay == null) {
                     virtualDisplay = projection.createVirtualDisplay(
-                            "Frogg", d[0], d[1], densityDpi,
+                            "Vexa", d[0], d[1], densityDpi,
                             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
                             codecSurface, null, null);
                 } else {
@@ -554,7 +554,7 @@ public class RecordService extends Service {
                 Diag.log("encoder: drain falhou", e);
                 Log.e(TAG, "drain MediaCodec falhou", e);
             }
-        }, "frogg-video-drain");
+        }, "vexa-video-drain");
         drainThread.start();
     }
 
@@ -604,7 +604,7 @@ public class RecordService extends Service {
         recorder.prepare();
         if (virtualDisplay == null) {
             virtualDisplay = projection.createVirtualDisplay(
-                    "Frogg", d[0], d[1], densityDpi,
+                    "Vexa", d[0], d[1], densityDpi,
                     DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
                     recorder.getSurface(), null, null);
         } else {
@@ -981,7 +981,7 @@ public class RecordService extends Service {
                 try { if (muxer != null) muxer.release(); } catch (Exception ignored) {}
                 systemAudioRecord = null;
             }
-        }, "frogg-system-audio");
+        }, "vexa-system-audio");
         systemAudioThread.start();
     }
 
@@ -1218,7 +1218,7 @@ public class RecordService extends Service {
             } finally {
                 rotating = false;
             }
-        }, "frogg-rotate").start();
+        }, "vexa-rotate").start();
     }
 
     private void stopRecordingFromRotation() {
@@ -1272,13 +1272,13 @@ public class RecordService extends Service {
             stopRecorderOnly();
             cleanupCapture();
             publishSegments();
-        }, "frogg-stop").start();
+        }, "vexa-stop").start();
     }
 
     private void acquireWakeLock() {
         try {
             PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
-            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Frogg:gravacao");
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Vexa:gravacao");
             wakeLock.setReferenceCounted(false);
             wakeLock.acquire(6L * 3600 * 1000);
             Diag.log("servico: wake lock adquirido (segundo plano estavel)");
@@ -1482,7 +1482,7 @@ public class RecordService extends Service {
             ContentValues v = new ContentValues();
             v.put(MediaStore.Video.Media.DISPLAY_NAME, name);
             v.put(MediaStore.Video.Media.MIME_TYPE, "video/mp4");
-            v.put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/Frogg");
+            v.put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/Vexa");
             v.put(MediaStore.Video.Media.IS_PENDING, 1);
             uri = getContentResolver().insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, v);
             if (uri == null) return false;
@@ -1650,7 +1650,7 @@ public class RecordService extends Service {
             ContentValues v = new ContentValues();
             v.put(MediaStore.Video.Media.DISPLAY_NAME, name);
             v.put(MediaStore.Video.Media.MIME_TYPE, "video/mp4");
-            v.put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/Frogg");
+            v.put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/Vexa");
             v.put(MediaStore.Video.Media.IS_PENDING, 1);
             Uri uri = getContentResolver().insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, v);
             if (uri == null) throw new IllegalStateException("MediaStore recusou");
@@ -1663,7 +1663,7 @@ public class RecordService extends Service {
             getContentResolver().update(uri, v, null, null);
         } else {
             File dir = new File(Environment.getExternalStoragePublicDirectory(
-                    Environment.DIRECTORY_MOVIES), "Frogg");
+                    Environment.DIRECTORY_MOVIES), "Vexa");
             if (!dir.exists()) dir.mkdirs();
             try (InputStream in = new FileInputStream(tmp);
                  OutputStream out = new FileOutputStream(new File(dir, name))) {
@@ -1735,7 +1735,7 @@ public class RecordService extends Service {
                 : new Notification.Builder(this);
         if (processing) {
             return b.setSmallIcon(R.drawable.ic_tile)
-                    .setContentTitle("Frogg processando vídeo")
+                    .setContentTitle("Vexa processando vídeo")
                     .setContentText(processLabel + " " + processPercent + "%")
                     .setProgress(100, processPercent, false)
                     .setContentIntent(openPi)
@@ -1743,7 +1743,7 @@ public class RecordService extends Service {
                     .build();
         }
         return b.setSmallIcon(R.drawable.ic_tile)
-                .setContentTitle("Frogg gravando")
+                .setContentTitle("Vexa gravando")
                 .setContentText("Na proporção do celular, " + currentFps + " fps. Toque para abrir ou parar.")
                 .setContentIntent(openPi)
                 .addAction(0, "Parar", stopPi)

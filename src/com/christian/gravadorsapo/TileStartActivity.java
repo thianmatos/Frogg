@@ -16,7 +16,7 @@ import android.widget.Toast;
  * Ponte transparente do botão do painel rápido.
  *
  * O Android exige uma tela pra pessoa conceder a captura; esta activity
- * não mostra a interface do Frogg, só pede as permissões necessárias e
+ * não mostra a interface do Vexa, só pede as permissões necessárias e
  * entrega o token ao serviço. Se qualquer passo falhar, abre o app com
  * o motivo visível em vez de o toque morrer calado.
  */
@@ -32,7 +32,7 @@ public class TileStartActivity extends Activity {
                 + ", iniciando=" + RecordService.starting
                 + ", processando=" + RecordService.processing);
         if (RecordService.recording || RecordService.starting) {
-            Toast.makeText(this, "O Frogg já está gravando.", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "O Vexa já está gravando.", Toast.LENGTH_SHORT).show();
             SapoTileService.requestRefresh(this);
             finish();
             return;
@@ -125,7 +125,7 @@ public class TileStartActivity extends Activity {
                     .putExtra("density", dm.densityDpi);
             if (Build.VERSION.SDK_INT >= 26) startForegroundService(svc);
             else startService(svc);
-            Toast.makeText(this, "Frogg gravando. Toque no botão do painel pra parar.",
+            Toast.makeText(this, "Vexa gravando. Toque no botão do painel pra parar.",
                     Toast.LENGTH_SHORT).show();
             SapoTileService.requestRefresh(this);
             finish();

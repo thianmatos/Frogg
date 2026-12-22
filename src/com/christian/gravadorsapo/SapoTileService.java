@@ -13,7 +13,7 @@ import android.service.quicksettings.TileService;
 import android.widget.Toast;
 
 /**
- * Botão Frogg no painel rápido.
+ * Botão Vexa no painel rápido.
  *
  * Estado pedido pelo Christian: desligado = botão escuro; ligado =
  * botão branco. Quem pinta o círculo é o Android/Samsung a partir do
@@ -38,13 +38,13 @@ public class SapoTileService extends TileService {
     @Override public void onTileAdded() {
         super.onTileAdded();
         Diag.init(this);
-        Diag.log("painel: botao Frogg adicionado");
+        Diag.log("painel: botao Vexa adicionado");
         refresh();
     }
 
     @Override public void onTileRemoved() {
         Diag.init(this);
-        Diag.log("painel: botao Frogg removido");
+        Diag.log("painel: botao Vexa removido");
         super.onTileRemoved();
     }
 
@@ -57,7 +57,7 @@ public class SapoTileService extends TileService {
         Tile t = getQsTile();
         if (t == null) return;
         boolean on = RecordService.recording || RecordService.starting;
-        t.setLabel("Frogg");
+        t.setLabel("Vexa");
         // Icones separados como no 67 Glock: sapo claro no botao escuro
         // e sapo escuro no botao branco. Se o painel pintar a mascara,
         // o resultado e o mesmo; se nao pintar, tambem nao some.
@@ -73,7 +73,7 @@ public class SapoTileService extends TileService {
         if (Build.VERSION.SDK_INT >= 29) t.setSubtitle(subtitle);
         if (Build.VERSION.SDK_INT >= 30) {
             t.setStateDescription(subtitle);
-            t.setContentDescription("Frogg, " + subtitle);
+            t.setContentDescription("Vexa, " + subtitle);
         }
         t.updateTile();
     }
@@ -115,7 +115,7 @@ public class SapoTileService extends TileService {
             return;
         }
         if (RecordService.starting) {
-            Toast.makeText(this, "O Frogg já está iniciando a gravação.",
+            Toast.makeText(this, "O Vexa já está iniciando a gravação.",
                     Toast.LENGTH_SHORT).show();
             refresh();
             return;
@@ -128,7 +128,7 @@ public class SapoTileService extends TileService {
             return;
         }
         // Parado: ponte transparente pede a permissão de captura e
-        // começa, sem abrir a tela principal do Frogg.
+        // começa, sem abrir a tela principal do Vexa.
         Intent start = new Intent(this, TileStartActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         try {
@@ -163,7 +163,7 @@ public class SapoTileService extends TileService {
         } catch (Exception e) {
             Diag.log("painel: fallback pelo app tambem falhou", e);
             Toast.makeText(this,
-                    "Não consegui iniciar pelo painel. Abra o Frogg e toque em Gravar.",
+                    "Não consegui iniciar pelo painel. Abra o Vexa e toque em Gravar.",
                     Toast.LENGTH_LONG).show();
         }
     }

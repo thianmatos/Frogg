@@ -27,7 +27,7 @@ import java.util.regex.Pattern;
 // vez por versao, sem forcar instalacao e sem sair do app.
 public class UpdateCheckReceiver extends BroadcastReceiver {
     static final String REPO_API =
-            "https://api.github.com/repos/thianmatos/Frogg/releases/latest";
+            "https://api.github.com/repos/thianmatos/Vexa/releases/latest";
     private static final long DIA_MS = 24L * 3600 * 1000;
 
     public static void agendar(Context ctx) {
@@ -56,7 +56,7 @@ public class UpdateCheckReceiver extends BroadcastReceiver {
             try { verificar(ctx); }
             catch (Exception ignored) {}
             finally { if (pendente != null) pendente.finish(); }
-        }, "frogg-update-auto").start();
+        }, "vexa-update-auto").start();
     }
 
     private void verificar(Context ctx) {
@@ -70,7 +70,7 @@ public class UpdateCheckReceiver extends BroadcastReceiver {
             c.setConnectTimeout(8000);
             c.setReadTimeout(8000);
             c.setRequestProperty("Accept", "application/vnd.github+json");
-            c.setRequestProperty("User-Agent", "Frogg/" + versao(ctx) + " (Android)");
+            c.setRequestProperty("User-Agent", "Vexa/" + versao(ctx) + " (Android)");
             if (c.getResponseCode() != 200) return;
             BufferedReader r = new BufferedReader(
                     new InputStreamReader(c.getInputStream(), "UTF-8"));
@@ -147,11 +147,11 @@ public class UpdateCheckReceiver extends BroadcastReceiver {
             NotificationManager nm = (NotificationManager)
                     ctx.getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm == null) return;
-            String canalId = "frogg_atualizacao";
+            String canalId = "vexa_atualizacao";
             if (Build.VERSION.SDK_INT >= 26
                     && nm.getNotificationChannel(canalId) == null) {
                 nm.createNotificationChannel(new NotificationChannel(
-                        canalId, "Atualização Frogg",
+                        canalId, "Atualização Vexa",
                         NotificationManager.IMPORTANCE_DEFAULT));
             }
             Intent abrir = new Intent(ctx, MainActivity.class);
@@ -166,7 +166,7 @@ public class UpdateCheckReceiver extends BroadcastReceiver {
                     ? new android.app.Notification.Builder(ctx, canalId)
                     : new android.app.Notification.Builder(ctx);
             b.setSmallIcon(R.drawable.ic_launcher)
-                    .setContentTitle("Frogg v" + ver + " disponível")
+                    .setContentTitle("Vexa v" + ver + " disponível")
                     .setContentText("Toque para abrir e atualizar quando quiser.")
                     .setContentIntent(pi)
                     .setAutoCancel(true);

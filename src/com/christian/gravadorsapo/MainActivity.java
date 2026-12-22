@@ -176,7 +176,7 @@ public class MainActivity extends Activity {
         chipSelFg = dark ? Color.BLACK : Color.WHITE;
     }
 
-    /** Abertura: mascote surge e o nome Frogg (PNG na fonte dele) entra embaixo. */
+    /** Abertura: mascote surge e o nome Vexa (PNG na fonte dele) entra embaixo. */
     private void showSplash() {
         final FrameLayout frame = new FrameLayout(this);
         frame.setBackgroundColor(bg);
@@ -352,7 +352,7 @@ public class MainActivity extends Activity {
         root.addView(sectionLabel("Tema"));
         temaRow = chipRow();
         root.addView(temaRow);
-        TextView temaHint = text("Sistema segue o modo do celular. Claro e Escuro forçam o visual do Frogg.",
+        TextView temaHint = text("Sistema segue o modo do celular. Claro e Escuro forçam o visual do Vexa.",
                 13, muted, false);
         temaHint.setPadding(dp(4), dp(8), dp(4), dp(18));
         root.addView(temaHint);
@@ -373,7 +373,7 @@ public class MainActivity extends Activity {
         lastView.setPadding(dp(8), dp(22), dp(8), 0);
         root.addView(lastView);
 
-        TextView credit = text("Frogg v0.20 · By @thianmatos", 12, muted, false);
+        TextView credit = text("Vexa v0.21 · By @thianmatos", 12, muted, false);
         credit.setGravity(Gravity.CENTER);
         credit.setPadding(0, dp(10), 0, 0);
         root.addView(credit);
@@ -543,7 +543,7 @@ public class MainActivity extends Activity {
             }
         }
         String last = Prefs.ultimoArquivo(this);
-        lastView.setText(last.isEmpty() ? "" : "Última gravação: " + last + " (galeria, Movies/Frogg)");
+        lastView.setText(last.isEmpty() ? "" : "Última gravação: " + last + " (galeria, Movies/Vexa)");
     }
 
     static String formatTime(long ms) {
@@ -627,11 +627,11 @@ public class MainActivity extends Activity {
         final Dialog dialog = new Dialog(this);
         LinearLayout card = dialogCard(dialog);
         addDialogFrog(card);
-        TextView title = text("Bem-vindo ao Frogg", 26, fg, true);
+        TextView title = text("Bem-vindo ao Vexa", 26, fg, true);
         title.setGravity(Gravity.CENTER);
         title.setPadding(0, dp(14), 0, dp(8));
         card.addView(title);
-        String body = "O Frogg grava sua tela na resolução nativa do celular, 30 fps, rodando leve "
+        String body = "O Vexa grava sua tela na resolução nativa do celular, 30 fps, rodando leve "
                 + "na hora da gravação. O custo dele é armazenamento: ele usa "
                 + "espaço temporário pra manter a qualidade e apaga esse "
                 + "temporário depois que o vídeo final entra na galeria. "
@@ -806,7 +806,7 @@ public class MainActivity extends Activity {
                 c.setConnectTimeout(10000);
                 c.setReadTimeout(10000);
                 c.setRequestProperty("Accept", "application/vnd.github+json");
-                c.setRequestProperty("User-Agent", "Frogg/" + appVersion() + " (Android)");
+                c.setRequestProperty("User-Agent", "Vexa/" + appVersion() + " (Android)");
                 if (c.getResponseCode() == 200) {
                     BufferedReader r = new BufferedReader(
                             new InputStreamReader(c.getInputStream(), "UTF-8"));
@@ -888,7 +888,7 @@ public class MainActivity extends Activity {
                 }
                 refreshUpdateButton();
             });
-        }, "frogg-update-check").start();
+        }, "vexa-update-check").start();
     }
 
     private String formatSize(long bytes) {
@@ -912,7 +912,7 @@ public class MainActivity extends Activity {
         title.setGravity(Gravity.CENTER);
         title.setPadding(0, dp(14), 0, dp(12));
         card.addView(title);
-        TextView pillVer = pill("Frogg v" + ver, false);
+        TextView pillVer = pill("Vexa v" + ver, false);
         pillVer.setTextSize(14);
         LinearLayout.LayoutParams pv = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -969,7 +969,7 @@ public class MainActivity extends Activity {
     private void requestInstallPermission() {
         aguardandoPermissaoInstalar = true;
         try {
-            Toast.makeText(this, "Permita instalar apps pelo Frogg para concluir a atualização.",
+            Toast.makeText(this, "Permita instalar apps pelo Vexa para concluir a atualização.",
                     Toast.LENGTH_LONG).show();
             startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                     Uri.parse("package:" + getPackageName())));
@@ -981,7 +981,7 @@ public class MainActivity extends Activity {
     private void startUpdateDownload(final String url, String assetName,
                                      final String version) {
         final String name = (assetName == null || assetName.isEmpty())
-                ? "Frogg.v" + version + ".apk" : assetName;
+                ? "Vexa.v" + version + ".apk" : assetName;
         pendingUpdateUrl = url;
         final Dialog dialog = new Dialog(this);
         dialog.setCancelable(false);
@@ -1012,7 +1012,7 @@ public class MainActivity extends Activity {
                 c.setConnectTimeout(15000);
                 c.setReadTimeout(30000);
                 c.setInstanceFollowRedirects(true);
-                c.setRequestProperty("User-Agent", "Frogg/" + appVersion() + " (Android)");
+                c.setRequestProperty("User-Agent", "Vexa/" + appVersion() + " (Android)");
                 if (c.getResponseCode() != 200)
                     throw new Exception("HTTP " + c.getResponseCode());
                 long total = c.getContentLength();
@@ -1061,7 +1061,7 @@ public class MainActivity extends Activity {
                         statusView.setText("Não foi possível baixar a atualização. Tente de novo pelo botão abaixo.");
                 });
             }
-        }, "frogg-update-download").start();
+        }, "vexa-update-download").start();
     }
 
     private void launchUpdateInstaller() {
